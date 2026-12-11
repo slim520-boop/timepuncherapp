@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://timepuncher-app.netlify.app/sitemap.xml
