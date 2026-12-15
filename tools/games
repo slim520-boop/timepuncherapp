@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GTA 6 Heist Payout Calculator (Pre-Launch Estimator)</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 700px; margin: 40px auto; padding: 20px; background: #111; color: #eee; }
+  h1 { color: #ffd700; }
+  .card { background: #1e1e1e; padding: 24px; border-radius: 12px; margin: 20px 0; }
+  label { display: block; margin: 12px 0 6px; font-weight: 600; }
+  input, select { width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #444; background: #111; color: #fff; box-sizing: border-box; }
+  button { background: #ffd700; color: #111; border: none; padding: 12px 24px; border-radius: 8px; font-size: 16px; font-weight: bold; cursor: pointer; margin-top: 16px; }
+  .result { background: #2a2a2a; padding: 20px; border-radius: 8px; margin-top: 20px; }
+  .big { font-size: 32px; font-weight: bold; color: #ffd700; }
+  .note { font-size: 13px; color: #aaa; margin-top: 12px; }
+</style>
+</head>
+<body>
+<h1>GTA 6 Heist Payout Calculator</h1>
+<p>Pre-launch estimator based on GTA Online patterns. Numbers will update when GTA 6 launches.</p>
+
+<div class="card">
+  <label>Heist Type</label>
+  <select id="heist">
+    <option value="1.0">Standard Heist (base)</option>
+    <option value="1.35">High-Risk Heist (+35%)</option>
+    <option value="1.6">Elite / Hard Mode (+60%)</option>
+    <option value="0.85">Easy / Tutorial (-15%)</option>
+  </select>
+
+  <label>Crew Size</label>
+  <select id="crew">
+    <option value="1">Solo</option>
+    <option value="2" selected>2 Players</option>
+    <option value="3">3 Players</option>
+    <option value="4">4 Players</option>
+  </select>
+
+  <label>Your Cut Percentage</label>
+  <input type="number" id="cut" value="50" min="10" max="100">
+
+  <label>Base Heist Take (GTA$)</label>
+  <input type="number" id="base" value="2500000" step="100000">
+
+  <button onclick="calc()">Calculate My Cut</button>
+</div>
+
+<div id="out" class="result" style="display:none;">
+  <div class="big" id="payout"></div>
+  <p id="details"></p>
+  <p class="note">Estimate only. Actual GTA 6 payouts will differ. Based on historical GTA Online scaling.</p>
+</div>
+
+<script>
+function calc() {
+  const mult = parseFloat(document.getElementById('heist').value);
+  const crew = parseInt(document.getElementById('crew').value);
+  const cutPct = parseFloat(document.getElementById('cut').value) / 100;
+  const base = parseFloat(document.getElementById('base').value);
+
+  // Simple crew scaling (more players = slightly higher total but shared)
+  const total = base * mult * (1 + (crew - 1) * 0.08);
+  const myCut = Math.round(total * cutPct);
+
+  document.getElementById('payout').textContent = `$${myCut.toLocaleString()} GTA$`;
+  document.getElementById('details').textContent = 
+    `Total heist take: $${Math.round(total).toLocaleString()} • Your cut: ${(cutPct*100).toFixed(0)}%`;
+  document.getElementById('out').style.display = 'block';
+}
+</script>
+</body>
+</html>
