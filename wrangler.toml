@@ -1,0 +1,45 @@
+name = "timepuncher"
+compatibility_date = "2025-04-01"
+
+[assets]
+directory = "./dist"
+html_handling = "auto-trailing-slash"
+
+# Publish only website assets. Normalize legacy links before upload.
+[build]
+command = '''
+node <<'NODE'
+const fs = require('node:fs');
+const path = require('node:path');
+const origin = 'https://time-puncher.com';
+fs.mkdirSync('dist', {recursive:true});
+function publish(file) {
+  const out = path.join('dist', file);
+  if (fs.statSync(file).isDirectory()) {
+    for (const entry of fs.readdirSync(file)) publish(path.join(file, entry));
+    return;
+  }
+  fs.mkdirSync(path.dirname(out), {recursive:true});
+  if (/\.(png|ico)$/.test(file)) return fs.copyFileSync(file, out);
+  const content = fs.readFileSync(file, 'utf8')
+    .replaceAll('timepuncher-app.netlify.app', 'time-puncher.com')
+    .replaceAll(origin + '/privacy.html', origin + '/privacy')
+    .replaceAll('timepuncher-v1.2.0', 'timepuncher-v1.2.1');
+  fs.writeFileSync(out, content);
+}
+for (const file of fs.readdirSync('.')) {
+  if (['tools','guides'].includes(file) || /\.(html|js|css|png|ico|webmanifest|xml|txt)$/.test(file)) publish(file);
+}
+const sitemap = fs.readFileSync('dist/sitemap.xml','utf8');
+const urls = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
+if (!urls.length) throw Error('Empty sitemap');
+for (const url of urls) {
+  if (!url.startsWith(origin + '/')) throw Error('Wrong domain: ' + url);
+  const route = url.slice(origin.length + 1);
+  const file = route === 'privacy' ? 'privacy.html' : route + 'index.html';
+  const html = fs.readFileSync(path.join('dist', file), 'utf8');
+  if (!html.includes('rel="canonical" href="' + url + '"')) throw Error('Canonical mismatch: ' + url);
+}
+console.log('Validated canonical URLs:', urls.length);
+NODE
+'''
