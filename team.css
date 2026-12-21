@@ -126,3 +126,8 @@
 /* Keep status pills crisp and uniform height on kiosk cards (no vertical stretch when there is no timer line) */
 .kiosk-emp{align-content:start}
 .kiosk-emp .team-badge,.team-live-card .team-badge,.kiosk-pin-head .team-badge{align-self:start;justify-self:start;line-height:1.4}
+.team-badge.st-locked{background:#3b1620;border:1px solid #7f1d1d;color:#fecaca}
+.team-sec-alert,.team-sec-locked-item{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:10px;border:1px solid #7f1d1d;background:#26121a;margin-bottom:12px}
+.team-sec-alert p,.team-sec-locked-item p{margin:4px 0 0;font-size:13px;color:var(--muted)}
+.team-sec-locked-list{display:grid;gap:8px;margin-bottom:12px}
+.team-sec-locked-item{margin-bottom:0;background:var(--panel2);border-color:#6b2136}

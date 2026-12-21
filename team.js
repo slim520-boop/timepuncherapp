@@ -7,7 +7,7 @@ var SHIFT_COLS='id,team_id,employee_id,clock_in,clock_out,break_started_at,break
 var TEAM_COLS='id,owner_id,name,plan,max_employees,overtime_threshold_hours,overtime_multiplier,kiosk_token,invite_code,created_at';
 var KIOSK_BASE='https://time-puncher.com/team/kiosk/?t=';
 var A=null,C=null,user=null;
-var S={team:null,employees:[],shifts:[],open:[],memberships:[],range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
+var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
 var tick=null,refreshTimer=null;
 var demo=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?new URLSearchParams(location.search).get('demo'):null;
 
@@ -22,6 +22,7 @@ function ymd(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate
 function parseYmd(s){var p=String(s||'').split('-').map(Number);return p.length===3&&p[0]?new Date(p[0],p[1]-1,p[2]):null}
 function fmtTime(t){return t?new Date(t).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):'—'}
 function fmtDate(t){return new Date(t).toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})}
+function fmtDateTime(t){return t?new Date(t).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'—'}
 function toLocalInput(t){if(!t)return '';var d=new Date(t);return ymd(d)+'T'+pad(d.getHours())+':'+pad(d.getMinutes())}
 function fromLocalInput(v){if(!v)return null;var d=new Date(v);return isNaN(d)?null:d.toISOString()}
 function elapsed(from,minusMs){var s=Math.max(0,Math.floor((Date.now()-new Date(from).getTime()-(minusMs||0))/1000));return Math.floor(s/3600)+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60)}
@@ -88,7 +89,8 @@ function demoData(kind){
     open.push({id:'o2',team_id:'demo-team',employee_id:'e3',clock_in:new Date(now.getTime()-5.1*3600000).toISOString(),clock_out:null,break_started_at:new Date(now.getTime()-12*60000).toISOString(),break_minutes:0,approved:false,note:null,source:'web'});
     if(ymd(now)===ymd(startOfWeek(now))||true){shifts=shifts.filter(function(s){return !(s.employee_id==='e1'||s.employee_id==='e3')||ymd(new Date(s.clock_in))!==ymd(now)})}
   }
-  return {team:team,employees:emps,shifts:shifts.concat(open),open:open,kind:kind};
+  var pinSecurity={team_locked:false,team_locked_until:null,team_requires_manager_unlock:false,team_lockouts_today:0,locked_employees:[{employee_id:'e5',display_name:'Chris Walker',locked_until:new Date(now.getTime()+12*60000).toISOString(),requires_manager_unlock:false,lockouts_today:1}],recent_attempts:[{id:3,employee_id:'e5',employee_name:'Chris Walker',source:'kiosk',reason:'wrong_pin',created_at:new Date(now.getTime()-3*60000).toISOString()},{id:2,employee_id:'e5',employee_name:'Chris Walker',source:'kiosk',reason:'wrong_pin',created_at:new Date(now.getTime()-4*60000).toISOString()},{id:1,employee_id:'e2',employee_name:'Jordan Lee',source:'invite',reason:'wrong_pin',created_at:new Date(now.getTime()-22*60000).toISOString()}]};
+  return {team:team,employees:emps,shifts:shifts.concat(open),open:open,pinSecurity:pinSecurity,kind:kind};
 }
 
 /* ---------- data ---------- */
@@ -96,15 +98,17 @@ async function loadManager(){
   var t=await C.from('teams').select(TEAM_COLS).order('created_at').limit(1);
   if(t.error)throw t.error;
   S.team=t.data&&t.data[0]||null;
-  if(!S.team){S.employees=[];S.shifts=[];S.open=[];return}
+  if(!S.team){S.employees=[];S.shifts=[];S.open=[];S.pinSecurity=null;return}
   var b=rangeBounds();
   var rs=await Promise.all([
     C.from('team_employees').select(EMP_COLS).eq('team_id',S.team.id).order('display_name'),
     C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).gte('clock_in',b.start).lt('clock_in',b.end).order('clock_in',{ascending:false}),
-    C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).is('clock_out',null)
+    C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).is('clock_out',null),
+    C.rpc('get_team_pin_security',{p_team_id:S.team.id})
   ]);
-  rs.forEach(function(r){if(r.error)throw r.error});
+  for(var i=0;i<3;i++){if(rs[i].error)throw rs[i].error}
   S.employees=rs[0].data||[];S.shifts=rs[1].data||[];S.open=rs[2].data||[];
+  S.pinSecurity=(rs[3]&&!rs[3].error&&rs[3].data)?rs[3].data:null;
 }
 async function loadMemberships(){
   var r=await C.rpc('my_team_memberships');if(r.error)throw r.error;
@@ -197,17 +201,20 @@ function planBar(){
 
 function roster(){
   var kurl=KIOSK_BASE+S.team.kiosk_token;
+  var lockedMap={};((S.pinSecurity&&S.pinSecurity.locked_employees)||[]).forEach(function(le){lockedMap[le.employee_id]=le});
   var rows=S.employees.map(function(e){
-    var st=statusOf(e.id).status;
+    var st=statusOf(e.id).status,lk=lockedMap[e.id];
+    var pinCell=lk?'<span class="team-badge st-locked">'+(lk.requires_manager_unlock?'Locked (unlock needed)':'PIN locked')+'</span>':(e.pin_set?'<span class="team-badge st-in">PIN set</span>':'<span class="team-badge st-break">No PIN</span>');
     return '<tr class="'+(e.active?'':'is-inactive')+'"><td><strong>'+esc(e.display_name)+'</strong>'+(e.active?'':' <span class="team-badge st-out">Inactive</span>')+'</td><td>'+money(num(e.hourly_rate))+'</td>'+
-      '<td>'+(e.pin_set?'<span class="team-badge st-in">PIN set</span>':'<span class="team-badge st-break">No PIN</span>')+'</td><td>'+(e.user_id?'Linked':'—')+'</td><td>'+(e.active?badge(st):'—')+'</td>'+
-      '<td class="team-row-actions"><button class="secondary small" type="button" data-edit-emp="'+esc(e.id)+'">Edit</button><button class="secondary small" type="button" data-pin-emp="'+esc(e.id)+'">'+(e.pin_set?'Reset PIN':'Set PIN')+'</button>'+
+      '<td>'+pinCell+'</td><td>'+(e.user_id?'Linked':'—')+'</td><td>'+(e.active?badge(st):'—')+'</td>'+
+      '<td class="team-row-actions">'+(lk?'<button class="primary small" type="button" data-unlock-emp="'+esc(e.id)+'">Unlock PIN</button>':'')+
+      '<button class="secondary small" type="button" data-edit-emp="'+esc(e.id)+'">Edit</button><button class="secondary small" type="button" data-pin-emp="'+esc(e.id)+'">'+(e.pin_set?'Reset PIN':'Set PIN')+'</button>'+
       '<button class="secondary small" type="button" data-toggle-emp="'+esc(e.id)+'">'+(e.active?'Deactivate':'Reactivate')+'</button></td></tr>';
   }).join('');
   return '<section class="team-panel"><div class="team-panel-head"><h2>Team roster &amp; setup</h2><button class="primary" type="button" data-act="add-emp">Add employee</button></div>'+
     '<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Hourly rate</th><th>PIN</th><th>Phone login</th><th>Status</th><th>Actions</th></tr></thead><tbody>'+(rows||'<tr><td colspan="6">No employees yet. Add your first employee to get started.</td></tr>')+'</tbody></table></div>'+
     '<div class="team-share-grid"><div class="team-share"><h3>Kiosk link (shared tablet)</h3><p class="form-note">Open this link on the tablet at work. Anyone with the link still needs an employee\'s PIN to punch.</p><div class="team-copy-row"><input readonly value="'+esc(kurl)+'" aria-label="Kiosk URL" data-kiosk-url><button class="secondary small" type="button" data-act="copy-kiosk">Copy</button><button class="secondary small" type="button" data-act="rotate">Rotate link</button></div></div>'+
-    '<div class="team-share"><h3>Employee invite code</h3><p class="form-note">Employees sign in at time-puncher.com/team/ and enter this code with their PIN to clock in from their phone.</p><div class="team-copy-row"><span class="team-code">'+esc(S.team.invite_code)+'</span><button class="secondary small" type="button" data-act="copy-invite">Copy</button></div></div></div>'+
+    '<div class="team-share"><h3>Employee invite code</h3><p class="form-note">Employees sign in at time-puncher.com/team/ and enter this code with their PIN to clock in from their phone.</p><div class="team-copy-row"><span class="team-code">'+esc(S.team.invite_code)+'</span><button class="secondary small" type="button" data-act="copy-invite">Copy</button><button class="secondary small" type="button" data-act="rotate-invite">Rotate code</button></div></div></div>'+
     '<details class="team-settings"><summary>Team settings</summary><form id="team-settings" class="team-form-row"><label class="field"><span>Team name</span><input name="name" maxlength="80" value="'+esc(S.team.name)+'" required></label>'+
     '<label class="field"><span>Weekly overtime after (hours)</span><input name="thr" type="number" min="1" max="168" step="0.5" value="'+esc(num(S.team.overtime_threshold_hours))+'"></label>'+
     '<label class="field"><span>Overtime multiplier</span><input name="mult" type="number" min="1" max="5" step="0.1" value="'+esc(num(S.team.overtime_multiplier))+'"></label><div class="actions"><button class="secondary" type="submit">Save settings</button></div></form></details></section>';
@@ -234,8 +241,35 @@ function shiftsPanel(){
     '<h3 class="team-subhead">Shifts</h3><div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th>Break (min)</th><th>Hours</th><th>Source</th><th>Note</th><th>Approved</th><th></th></tr></thead><tbody>'+(rows||'<tr><td colspan="10">No shifts in this date range.</td></tr>')+'</tbody></table></div></section>';
 }
 
+function pinReasonLabel(r){
+  return {wrong_pin:'Wrong PIN',employee_locked_15m:'Attempt while employee locked (15 min)',team_locked_15m:'Attempt while team locked (15 min)',employee_locked_manager:'Attempt while manager unlock required',team_locked_manager:'Attempt while team unlock required'}[r]||r||'Failed attempt';
+}
+function pinSecurityPanel(){
+  var sec=S.pinSecurity;
+  if(!sec)return '';
+  var lockedEmps=sec.locked_employees||[];
+  var attempts=sec.recent_attempts||[];
+  var alerts='';
+  if(sec.team_locked){
+    var tMsg=sec.team_requires_manager_unlock?'Team PIN entry is locked after 3 lockouts today and requires manager unlock.':('Team PIN entry is temporarily locked until '+fmtTime(sec.team_locked_until)+' after too many wrong PINs.');
+    alerts+='<div class="team-sec-alert"><div><strong>Team PIN entry locked</strong><p>'+esc(tMsg)+'</p></div><button class="primary small" type="button" data-act="unlock-team">Unlock team PIN entry</button></div>';
+  }
+  if(lockedEmps.length){
+    alerts+='<div class="team-sec-locked-list">'+lockedEmps.map(function(le){
+      var eMsg=le.requires_manager_unlock?'Locked after 3 lockouts today — manager unlock required.':('Temporarily locked until '+fmtTime(le.locked_until)+'.');
+      return '<div class="team-sec-locked-item"><div><strong>'+esc(le.display_name)+'</strong> <span class="team-badge st-locked">'+(le.requires_manager_unlock?'Manager unlock needed':'Locked')+'</span><p class="form-note">'+esc(eMsg)+'</p></div><button class="primary small" type="button" data-unlock-emp="'+esc(le.employee_id)+'">Unlock PIN</button></div>';
+    }).join('')+'</div>';
+  }
+  var rows=attempts.map(function(a){
+    return '<tr><td>'+esc(fmtDateTime(a.created_at))+'</td><td>'+esc(a.employee_name||'Unknown')+'</td><td>'+esc(a.source==='invite'?'Invite code':'Kiosk')+'</td><td>'+esc(pinReasonLabel(a.reason))+'</td></tr>';
+  }).join('');
+  return '<section class="team-panel"><div class="team-panel-head"><h2>PIN security &amp; recent failed attempts</h2><span class="form-note">5 wrong PINs / 15 min locks employee · 10 / 15 min locks team · 3 lockouts/day requires manager unlock</span></div>'+
+    alerts+
+    '<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Time</th><th>Employee</th><th>Source</th><th>Details</th></tr></thead><tbody>'+(rows||'<tr><td colspan="4">No recent failed PIN attempts.</td></tr>')+'</tbody></table></div></section>';
+}
+
 function managerView(){
-  return (demo?'<p class="team-demo-banner">Preview with sample data (local only)</p>':'')+planBar()+msgHtml()+liveStrip()+roster()+shiftsPanel()+
+  return (demo?'<p class="team-demo-banner">Preview with sample data (local only)</p>':'')+planBar()+msgHtml()+liveStrip()+roster()+pinSecurityPanel()+shiftsPanel()+
     '<dialog class="tp-dialog" id="team-dialog"></dialog><dialog class="tp-dialog" id="pro-dialog"><h2>Pro plan for larger teams</h2><p>Pro will unlock teams with more than 5 active employees. It is coming soon, and there is no payment today.</p><p>Free up to 5 active employees · Pro plan for larger teams coming soon.</p>'+
     '<form class="newsletter-form team-pro-form" name="newsletter" method="POST" action="/thanks/" data-netlify="true" netlify-honeypot="bot-field"><input type="hidden" name="form-name" value="newsletter"><p class="hp" hidden><label>Leave this empty: <input name="bot-field" tabindex="-1" autocomplete="off"></label></p><label class="field"><span>Email me when Pro is available</span><input type="email" name="email" required maxlength="200" placeholder="you@example.com" autocomplete="email"></label><button class="primary" type="submit">Notify me</button><p class="newsletter-msg" role="status" aria-live="polite"></p></form>'+
     '<div class="actions"><button class="secondary" type="button" data-act="close-pro">Close</button></div></dialog>';
@@ -261,8 +295,8 @@ function render(){
   clearInterval(tick);
   if(demo==='signedout'){app.innerHTML=authCard();bindCommon();return}
   if(demo==='manager'||demo==='employee'){
-    if(!S.team){var d=demoData(demo);S.team=d.team;S.employees=d.employees;S.shifts=d.shifts.filter(function(s){return new Date(s.clock_in)>=S.from});S.allShifts=d.shifts;S.open=d.open;
-      S.memberships=[{team_id:'demo-team',team_name:d.team.name,employee_id:'e2',display_name:'Jordan Lee',hourly_rate:17.5,active:true}];
+    if(!S.team){var d=demoData(demo);S.team=d.team;S.employees=d.employees;S.shifts=d.shifts.filter(function(s){return new Date(s.clock_in)>=S.from});S.allShifts=d.shifts;S.open=d.open;S.pinSecurity=d.pinSecurity;
+      S.memberships=[{team_id:'demo-team',team_name:d.team.name,employee_id:'e2',display_name:'Jordan Lee',active:true}];
       S.empOpen={clock_in:new Date(Date.now()-2.4*3600000).toISOString(),break_started_at:null,break_minutes:0};
       S.empShifts=d.shifts.filter(function(s){return s.employee_id==='e2'&&s.clock_out}).sort(function(a,b){return new Date(b.clock_in)-new Date(a.clock_in)});
       S.empShifts.unshift({clock_in:S.empOpen.clock_in,clock_out:null,break_minutes:0,approved:false});
@@ -383,6 +417,7 @@ function bindCommon(){
     if(demo){m.textContent='Preview mode.';return}
     var r=await C.rpc('join_team_with_code',{p_invite_code:code,p_pin:pin});
     if(r.error){m.textContent=errText(r.error);m.classList.add('error');return}
+    if(r.data&&r.data.ok===false){m.textContent=r.data.message||'Check the invite code and PIN and try again.';m.classList.add('error');return}
     S.view='employee';S.forceManagerSetup=false;await reload();flash('You joined '+((r.data&&r.data.team_name)||'the team')+'.');
   };
   var sf=$('#team-settings',app);
@@ -406,6 +441,16 @@ function bindCommon(){
         if(!confirm('Rotate the kiosk link? The old link will stop working on every tablet.'))return;
         if(demo)return flash('Preview mode: changes are not saved.');
         var rr=await C.rpc('rotate_kiosk_token',{p_team_id:S.team.id});if(rr.error)throw rr.error;await reload();flash('Kiosk link rotated. Open the new link on your tablet.');return}
+      if(act==='rotate-invite'){
+        if(!confirm('Rotate the invite code? The old code will stop working immediately.'))return;
+        if(demo)return flash('Preview mode: changes are not saved.');
+        var ri=await C.rpc('rotate_invite_code',{p_team_id:S.team.id});if(ri.error)throw ri.error;await reload();flash('Invite code rotated. Share the new code with employees.');return}
+      if(act==='unlock-team'){
+        if(demo)return flash('Preview mode: changes are not saved.');
+        var ut=await C.rpc('unlock_team_pin',{p_team_id:S.team.id});if(ut.error)throw ut.error;await reload();flash('Team PIN entry unlocked.');return}
+      var ue=b.getAttribute('data-unlock-emp');if(ue){
+        if(demo)return flash('Preview mode: changes are not saved.');
+        var ur=await C.rpc('unlock_employee_pin',{p_employee_id:ue});if(ur.error)throw ur.error;await reload();flash('Employee PIN unlocked.');return}
       var ee=b.getAttribute('data-edit-emp');if(ee)return empDialog(S.employees.filter(function(x){return x.id===ee})[0]);
       var pe=b.getAttribute('data-pin-emp');if(pe)return pinDialog(S.employees.filter(function(x){return x.id===pe})[0]);
       var te=b.getAttribute('data-toggle-emp');if(te){var emp=S.employees.filter(function(x){return x.id===te})[0];if(demo)return flash('Preview mode: changes are not saved.');

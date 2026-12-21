@@ -18,11 +18,11 @@ function save(t){try{if(t)localStorage.setItem(STORE,t);else localStorage.remove
 function demoTeam(){
   var now=Date.now();
   return {team_name:'Riverside Cafe',employees:[
-    {id:'e1',display_name:'Maya Chen',status:'in',clock_in:new Date(now-3.2*3600000).toISOString()},
-    {id:'e2',display_name:'Jordan Lee',status:'out',clock_in:null},
-    {id:'e3',display_name:'Sam Ortiz',status:'break',clock_in:new Date(now-5.1*3600000).toISOString()},
-    {id:'e4',display_name:'Priya Shah',status:'in',clock_in:new Date(now-1.4*3600000).toISOString()},
-    {id:'e5',display_name:'Chris Walker',status:'out',clock_in:null}]};
+    {id:'e1',display_name:'Maya Chen',status:'in'},
+    {id:'e2',display_name:'Jordan Lee',status:'out'},
+    {id:'e3',display_name:'Sam Ortiz',status:'break'},
+    {id:'e4',display_name:'Priya Shah',status:'in'},
+    {id:'e5',display_name:'Chris Walker',status:'out'}]};
 }
 
 function header(){
@@ -43,8 +43,7 @@ function renderList(){
   if(forget)forget.hidden=false;
   var emps=team.employees||[];
   app.innerHTML=header()+'<p class="kiosk-hint">Tap your name to clock in, take a break, or clock out.</p>'+
-    (emps.length?'<div class="kiosk-grid">'+emps.map(function(e){return '<button type="button" class="kiosk-emp st-'+e.status+'" data-emp="'+esc(e.id)+'"><span class="kiosk-emp-name">'+esc(e.display_name)+'</span>'+badge(e.status)+
-      (e.clock_in?'<span class="form-note">Since '+esc(fmtTime(e.clock_in))+' · <span data-elapsed="'+esc(e.clock_in)+'">'+elapsed(e.clock_in)+'</span></span>':'')+'</button>'}).join('')+'</div>':'<p class="team-empty">No active employees yet. The manager can add employees on the team dashboard.</p>');
+    (emps.length?'<div class="kiosk-grid">'+emps.map(function(e){return '<button type="button" class="kiosk-emp st-'+e.status+'" data-emp="'+esc(e.id)+'"><span class="kiosk-emp-name">'+esc(e.display_name)+'</span>'+badge(e.status)+'</button>'}).join('')+'</div>':'<p class="team-empty">No active employees yet. The manager can add employees on the team dashboard.</p>');
 }
 function renderPin(){
   var st=selected.status;
