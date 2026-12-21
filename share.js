@@ -343,7 +343,7 @@
       const sheet = ensureSheet();
       sheet.innerHTML =
         '<h1>' + esc(title) + '</h1>' +
-        '<p class="print-site">timepuncher-app.netlify.app</p>' +
+        '<p class="print-site">time-puncher.com</p>' +
         '<p class="print-date">Date: ' + esc(date) + '</p>' +
         (fields.length ? '<h2>Inputs</h2>' + definitionList(fields.map(function (input) { return [input.label, input.text]; })) : '') +
         '<h2>Result</h2>' +

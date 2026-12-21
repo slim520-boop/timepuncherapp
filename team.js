@@ -1,0 +1,455 @@
+/* TimePuncher Team Time Clock: manager dashboard + employee self-service. Vanilla JS, uses TPAuth's Supabase client. */
+(function(){'use strict';
+var app=document.getElementById('team-app');
+if(!app)return;
+var EMP_COLS='id,team_id,user_id,display_name,hourly_rate,pin_set,active,created_at';
+var SHIFT_COLS='id,team_id,employee_id,clock_in,clock_out,break_started_at,break_minutes,approved,note,source,created_at';
+var TEAM_COLS='id,owner_id,name,plan,max_employees,overtime_threshold_hours,overtime_multiplier,kiosk_token,invite_code,created_at';
+var KIOSK_BASE='https://time-puncher.com/team/kiosk/?t=';
+var A=null,C=null,user=null;
+var S={team:null,employees:[],shifts:[],open:[],memberships:[],range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
+var tick=null,refreshTimer=null;
+var demo=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?new URLSearchParams(location.search).get('demo'):null;
+
+function $(s,el){return (el||document).querySelector(s)}
+function $$(s,el){return Array.prototype.slice.call((el||document).querySelectorAll(s))}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function pad(n){return (n<10?'0':'')+n}
+function num(v){var n=parseFloat(v);return isNaN(n)?0:n}
+function money(n){return '$'+(Math.round(n*100)/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}
+function hrs(n){return (Math.round(n*100)/100).toFixed(2)}
+function ymd(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())}
+function parseYmd(s){var p=String(s||'').split('-').map(Number);return p.length===3&&p[0]?new Date(p[0],p[1]-1,p[2]):null}
+function fmtTime(t){return t?new Date(t).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):'—'}
+function fmtDate(t){return new Date(t).toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})}
+function toLocalInput(t){if(!t)return '';var d=new Date(t);return ymd(d)+'T'+pad(d.getHours())+':'+pad(d.getMinutes())}
+function fromLocalInput(v){if(!v)return null;var d=new Date(v);return isNaN(d)?null:d.toISOString()}
+function elapsed(from,minusMs){var s=Math.max(0,Math.floor((Date.now()-new Date(from).getTime()-(minusMs||0))/1000));return Math.floor(s/3600)+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60)}
+function errText(e){var m=(e&&e.message)||String(e||'Something went wrong');
+  if(/FREE_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Free teams are limited to 5 active employees. Pro for larger teams is coming soon.';
+  var i=m.indexOf(': ');if(/^[A-Z_]+: /.test(m)&&i>0)m=m.slice(i+2);
+  if(/Failed to fetch|NetworkError/i.test(m))return 'You appear to be offline. Try again when you are connected.';
+  return m.charAt(0).toUpperCase()+m.slice(1)}
+function startOfWeek(d){var x=new Date(d.getFullYear(),d.getMonth(),d.getDate());var dow=(x.getDay()+6)%7;x.setDate(x.getDate()-dow);return x}
+function addDays(d,n){var x=new Date(d);x.setDate(x.getDate()+n);return x}
+function setRange(kind){
+  var today=new Date(),mon=startOfWeek(today);
+  S.range=kind;
+  if(kind==='week'){S.from=mon;S.to=addDays(mon,6)}
+  else if(kind==='last'){S.from=addDays(mon,-7);S.to=addDays(mon,-1)}
+  else if(kind==='biweekly'){S.from=addDays(mon,-7);S.to=addDays(mon,6)}
+}
+function rangeBounds(){var f=S.from,t=addDays(S.to,1);return {start:f.toISOString(),end:t.toISOString()}}
+function weekKey(t){return ymd(startOfWeek(new Date(t)))}
+
+/* ---------- pay math (gross only, weekly overtime) ---------- */
+function shiftHours(s,nowMs){
+  var out=s.clock_out?new Date(s.clock_out).getTime():(nowMs||null);
+  if(out==null)return 0;
+  var br=(s.break_minutes||0)*60000;
+  if(!s.clock_out&&s.break_started_at)br+=Math.max(0,(nowMs||Date.now())-new Date(s.break_started_at).getTime());
+  return Math.max(0,(out-new Date(s.clock_in).getTime()-br)/3600000);
+}
+function payroll(team,employees,shifts){
+  var thr=num(team.overtime_threshold_hours)||40,mult=num(team.overtime_multiplier)||1.5;
+  var byEmp={};
+  shifts.forEach(function(s){if(!s.clock_out)return;(byEmp[s.employee_id]=byEmp[s.employee_id]||[]).push(s)});
+  var rows=employees.filter(function(e){return byEmp[e.id]||e.active}).map(function(e){
+    var weeks={},total=0,reg=0,ot=0;
+    (byEmp[e.id]||[]).forEach(function(s){var k=weekKey(s.clock_in);weeks[k]=(weeks[k]||0)+shiftHours(s)});
+    Object.keys(weeks).forEach(function(k){var h=weeks[k];total+=h;reg+=Math.min(h,thr);ot+=Math.max(0,h-thr)});
+    var rate=num(e.hourly_rate);
+    return {emp:e,shifts:(byEmp[e.id]||[]).length,total:total,reg:reg,ot:ot,rate:rate,gross:reg*rate+ot*rate*mult};
+  });
+  var sum={total:0,reg:0,ot:0,gross:0};rows.forEach(function(r){sum.total+=r.total;sum.reg+=r.reg;sum.ot+=r.ot;sum.gross+=r.gross});
+  return {rows:rows,sum:sum,thr:thr,mult:mult};
+}
+
+/* ---------- demo data (local preview only) ---------- */
+function demoData(kind){
+  var now=new Date(),mon=startOfWeek(now);
+  var team={id:'demo-team',owner_id:'demo',name:'Riverside Cafe',plan:'free',max_employees:5,overtime_threshold_hours:40,overtime_multiplier:1.5,kiosk_token:'0123456789abcdef0123456789abcdef',invite_code:'7K2P9QXA',created_at:now.toISOString()};
+  var names=[['Maya Chen',18],['Jordan Lee',17.5],['Sam Ortiz',19],['Priya Shah',16.5],['Chris Walker',20]];
+  var emps=names.map(function(n,i){return {id:'e'+(i+1),team_id:'demo-team',user_id:i===0?'demo-emp':null,display_name:n[0],hourly_rate:n[1],pin_set:true,active:true,created_at:now.toISOString()}});
+  var shifts=[],id=1;
+  function at(day,h,m){var d=addDays(mon,day);d.setHours(h,m||0,0,0);return d}
+  for(var d=0;d<7;d++){
+    var day=addDays(mon,d);if(day>now)break;
+    emps.forEach(function(e,i){
+      if((d+i)%3===2&&d!==0)return;
+      var cin=at(d,7+i%3,i*5),cout=new Date(cin.getTime()+((i===2&&d>=4?10.5:8)+ (i%2?0.5:0))*3600000);
+      if(cout>now)return;
+      shifts.push({id:'s'+(id++),team_id:'demo-team',employee_id:e.id,clock_in:cin.toISOString(),clock_out:cout.toISOString(),break_started_at:null,break_minutes:30,approved:d<Math.max(0,(now.getDay()+6)%7-1),note:null,source:i%2?'kiosk':'web',created_at:cin.toISOString()});
+    });
+  }
+  var open=[];
+  if(now.getHours()>=1){
+    open.push({id:'o1',team_id:'demo-team',employee_id:'e1',clock_in:new Date(now.getTime()-3.2*3600000).toISOString(),clock_out:null,break_started_at:null,break_minutes:0,approved:false,note:null,source:'kiosk'});
+    open.push({id:'o2',team_id:'demo-team',employee_id:'e3',clock_in:new Date(now.getTime()-5.1*3600000).toISOString(),clock_out:null,break_started_at:new Date(now.getTime()-12*60000).toISOString(),break_minutes:0,approved:false,note:null,source:'web'});
+    if(ymd(now)===ymd(startOfWeek(now))||true){shifts=shifts.filter(function(s){return !(s.employee_id==='e1'||s.employee_id==='e3')||ymd(new Date(s.clock_in))!==ymd(now)})}
+  }
+  return {team:team,employees:emps,shifts:shifts.concat(open),open:open,kind:kind};
+}
+
+/* ---------- data ---------- */
+async function loadManager(){
+  var t=await C.from('teams').select(TEAM_COLS).order('created_at').limit(1);
+  if(t.error)throw t.error;
+  S.team=t.data&&t.data[0]||null;
+  if(!S.team){S.employees=[];S.shifts=[];S.open=[];return}
+  var b=rangeBounds();
+  var rs=await Promise.all([
+    C.from('team_employees').select(EMP_COLS).eq('team_id',S.team.id).order('display_name'),
+    C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).gte('clock_in',b.start).lt('clock_in',b.end).order('clock_in',{ascending:false}),
+    C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).is('clock_out',null)
+  ]);
+  rs.forEach(function(r){if(r.error)throw r.error});
+  S.employees=rs[0].data||[];S.shifts=rs[1].data||[];S.open=rs[2].data||[];
+}
+async function loadMemberships(){
+  var r=await C.rpc('my_team_memberships');if(r.error)throw r.error;
+  S.memberships=r.data||[];
+  var m=S.memberships[0];
+  if(!m){S.empShifts=[];return}
+  var rs=await Promise.all([
+    C.from('team_shifts').select(SHIFT_COLS).eq('employee_id',m.employee_id).is('clock_out',null).limit(1),
+    C.from('team_shifts').select(SHIFT_COLS).eq('employee_id',m.employee_id).order('clock_in',{ascending:false}).limit(30)
+  ]);
+  rs.forEach(function(x){if(x.error)throw x.error});
+  S.empOpen=rs[0].data&&rs[0].data[0]||null;S.empShifts=rs[1].data||[];
+}
+async function reload(keepMsg){
+  if(demo)return render();
+  if(!keepMsg){S.msg=''}
+  try{
+    if(S.view==='employee')await loadMemberships();
+    else{
+      await loadManager();
+      if(!S.team){await loadMemberships();if(S.memberships.length&&!S.forceManagerSetup)S.view='employee'}
+    }
+  }catch(e){S.msg=errText(e);S.msgBad=true}
+  render();
+}
+
+/* ---------- rendering ---------- */
+function flash(text,bad){S.msg=text||'';S.msgBad=!!bad;var el=$('#team-msg');if(el){el.textContent=S.msg;el.classList.toggle('error',!!bad)}}
+function msgHtml(){return '<p class="acct-msg team-msg'+(S.msgBad?' error':'')+'" id="team-msg" role="status" aria-live="polite">'+esc(S.msg)+'</p>'}
+
+function authCard(){
+  var tab=S.signedTab;
+  var tabs='<div class="acct-tabs" role="tablist"><button type="button" role="tab" data-tab="signin" aria-selected="'+(tab==='signin')+'">Sign in</button><button type="button" role="tab" data-tab="signup" aria-selected="'+(tab==='signup')+'">Create free account</button><button type="button" role="tab" data-tab="invite" aria-selected="'+(tab==='invite')+'">Have a team invite code?</button></div>';
+  var body;
+  if(tab==='invite'){
+    body='<h2>Join your team</h2><p>Employees: sign in or create a free account, then enter your team\'s invite code and your PIN to clock in from your own phone.</p>'+
+      '<div class="actions"><button class="primary" type="button" data-tab="signin">Sign in to join</button><button class="secondary" type="button" data-tab="signup">Create free account</button></div>';
+  }else{
+    var su=tab==='signup';
+    body='<h2>'+(su?'Create your free account':'Sign in to Team Time Clock')+'</h2><p>'+(su?'Managers: create a free account to start a team. Employees: create one to link your phone with an invite code.':'Use your TimePuncher account. Managers see the team dashboard; employees see their own clock.')+'</p>'+
+      '<form id="team-auth" novalidate><label class="field"><span>Email</span><input type="email" name="email" required autocomplete="email" maxlength="200"></label>'+
+      '<label class="field"><span>Password</span><input type="password" name="pw" required minlength="8" autocomplete="'+(su?'new-password':'current-password')+'"></label>'+
+      '<div class="actions"><button class="primary" type="submit">'+(su?'Create free account':'Sign in')+'</button></div></form>';
+  }
+  return '<div class="team-landing"><div class="acct-card team-auth-card">'+tabs+body+'<p class="acct-msg'+(S.authBad?' error':'')+'" role="status" aria-live="polite">'+esc(S.authMsg)+'</p></div>'+
+    '<div class="team-feature-grid">'+feature('Shared PIN kiosk','Put the kiosk link on a tablet. Employees tap their name and enter a 4-digit PIN.')+feature('Phone logins','Employees can also link their own TimePuncher login with the invite code and PIN.')+feature('Live who\'s clocked in','See who is working or on break right now, with running timers.')+feature('Payroll CSV export','Approve shifts and export regular hours, overtime and estimated gross pay.')+'</div></div>'+
+    '<p class="form-note team-plan-note">Free up to 5 active employees · Pro plan for larger teams coming soon</p>';
+}
+function feature(t,d){return '<div class="team-feature"><h3>'+esc(t)+'</h3><p>'+esc(d)+'</p></div>'}
+
+function joinForm(inline){
+  return '<form class="acct-card team-join" id="team-join"><h2>Join a team with an invite code</h2><p>Enter the invite code from your manager and the PIN they gave you.</p><div class="team-form-row">'+
+    '<label class="field"><span>Invite code</span><input name="code" maxlength="8" autocapitalize="characters" autocomplete="off" required placeholder="8 characters"></label>'+
+    '<label class="field"><span>Your PIN</span><input name="pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" required></label></div>'+
+    '<div class="actions"><button class="primary" type="submit">Join team</button>'+(inline?'<button class="secondary" type="button" data-act="hide-join">Cancel</button>':'')+'</div><p class="acct-msg" data-join-msg role="status"></p></form>';
+}
+
+function setupView(){
+  return '<div class="team-setup-grid"><form class="acct-card" id="team-create"><h2>Create your team</h2><p>Set up a free team for up to 5 active employees.</p>'+
+    '<label class="field"><span>Team name</span><input name="name" maxlength="80" required placeholder="e.g. Riverside Cafe"></label>'+
+    '<div class="team-form-row"><label class="field"><span>Weekly overtime after (hours)</span><input name="thr" type="number" min="1" max="168" step="0.5" value="40"></label>'+
+    '<label class="field"><span>Overtime multiplier</span><input name="mult" type="number" min="1" max="5" step="0.1" value="1.5"></label></div>'+
+    '<div class="actions"><button class="primary" type="submit">Create team</button></div><p class="acct-msg" data-create-msg role="status"></p>'+
+    '<p class="form-note">Free up to 5 active employees · Pro plan for larger teams coming soon</p></form>'+
+    joinForm(false)+'</div>'+msgHtml();
+}
+
+function statusOf(empId){var s=S.open.filter(function(x){return x.employee_id===empId})[0];if(!s)return {status:'out'};return {status:s.break_started_at?'break':'in',shift:s}}
+function badge(st){return '<span class="team-badge st-'+st+'">'+(st==='in'?'Clocked in':st==='break'?'On break':'Clocked out')+'</span>'}
+function empName(id){var e=S.employees.filter(function(x){return x.id===id})[0];return e?e.display_name:'Employee'}
+
+function liveStrip(){
+  var list=S.open.slice().sort(function(a,b){return new Date(a.clock_in)-new Date(b.clock_in)});
+  var html='<section class="team-panel"><div class="team-panel-head"><h2>Who\'s clocked in right now</h2><span class="form-note">'+list.length+' of '+S.employees.filter(function(e){return e.active}).length+' active employees</span></div>';
+  if(!list.length)return html+'<p class="team-empty">Nobody is clocked in right now.</p></section>';
+  return html+'<div class="team-live-grid">'+list.map(function(s){
+    var st=s.break_started_at?'break':'in';
+    var br=(s.break_minutes||0)*60000;
+    return '<div class="team-live-card st-'+st+'"><div class="team-live-name">'+esc(empName(s.employee_id))+'</div>'+badge(st)+
+      '<div class="team-live-timer" data-elapsed="'+esc(s.clock_in)+'" data-break="'+br+'">'+elapsed(s.clock_in,br)+'</div><div class="form-note">Since '+esc(fmtTime(s.clock_in))+(s.break_started_at?' · break since '+esc(fmtTime(s.break_started_at)):'')+'</div></div>';
+  }).join('')+'</div></section>';
+}
+
+function planBar(){
+  var active=S.employees.filter(function(e){return e.active}).length,max=S.team.max_employees||5;
+  var label=S.team.plan==='pro'?'Pro plan · '+active+' active employees':'Free plan · '+active+' / '+max+' active employees';
+  return '<div class="team-planbar"><div><strong>'+esc(S.team.name)+'</strong><span class="team-plan-label">'+esc(label)+'</span><span class="form-note">Free up to 5 active employees · Pro plan for larger teams coming soon</span></div>'+
+    '<div class="actions"><button class="secondary" type="button" data-act="pro">Upgrade to Pro</button><button class="secondary" type="button" data-act="signout">Sign out</button></div></div>';
+}
+
+function roster(){
+  var kurl=KIOSK_BASE+S.team.kiosk_token;
+  var rows=S.employees.map(function(e){
+    var st=statusOf(e.id).status;
+    return '<tr class="'+(e.active?'':'is-inactive')+'"><td><strong>'+esc(e.display_name)+'</strong>'+(e.active?'':' <span class="team-badge st-out">Inactive</span>')+'</td><td>'+money(num(e.hourly_rate))+'</td>'+
+      '<td>'+(e.pin_set?'<span class="team-badge st-in">PIN set</span>':'<span class="team-badge st-break">No PIN</span>')+'</td><td>'+(e.user_id?'Linked':'—')+'</td><td>'+(e.active?badge(st):'—')+'</td>'+
+      '<td class="team-row-actions"><button class="secondary small" type="button" data-edit-emp="'+esc(e.id)+'">Edit</button><button class="secondary small" type="button" data-pin-emp="'+esc(e.id)+'">'+(e.pin_set?'Reset PIN':'Set PIN')+'</button>'+
+      '<button class="secondary small" type="button" data-toggle-emp="'+esc(e.id)+'">'+(e.active?'Deactivate':'Reactivate')+'</button></td></tr>';
+  }).join('');
+  return '<section class="team-panel"><div class="team-panel-head"><h2>Team roster &amp; setup</h2><button class="primary" type="button" data-act="add-emp">Add employee</button></div>'+
+    '<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Hourly rate</th><th>PIN</th><th>Phone login</th><th>Status</th><th>Actions</th></tr></thead><tbody>'+(rows||'<tr><td colspan="6">No employees yet. Add your first employee to get started.</td></tr>')+'</tbody></table></div>'+
+    '<div class="team-share-grid"><div class="team-share"><h3>Kiosk link (shared tablet)</h3><p class="form-note">Open this link on the tablet at work. Anyone with the link still needs an employee\'s PIN to punch.</p><div class="team-copy-row"><input readonly value="'+esc(kurl)+'" aria-label="Kiosk URL" data-kiosk-url><button class="secondary small" type="button" data-act="copy-kiosk">Copy</button><button class="secondary small" type="button" data-act="rotate">Rotate link</button></div></div>'+
+    '<div class="team-share"><h3>Employee invite code</h3><p class="form-note">Employees sign in at time-puncher.com/team/ and enter this code with their PIN to clock in from their phone.</p><div class="team-copy-row"><span class="team-code">'+esc(S.team.invite_code)+'</span><button class="secondary small" type="button" data-act="copy-invite">Copy</button></div></div></div>'+
+    '<details class="team-settings"><summary>Team settings</summary><form id="team-settings" class="team-form-row"><label class="field"><span>Team name</span><input name="name" maxlength="80" value="'+esc(S.team.name)+'" required></label>'+
+    '<label class="field"><span>Weekly overtime after (hours)</span><input name="thr" type="number" min="1" max="168" step="0.5" value="'+esc(num(S.team.overtime_threshold_hours))+'"></label>'+
+    '<label class="field"><span>Overtime multiplier</span><input name="mult" type="number" min="1" max="5" step="0.1" value="'+esc(num(S.team.overtime_multiplier))+'"></label><div class="actions"><button class="secondary" type="submit">Save settings</button></div></form></details></section>';
+}
+
+function shiftsPanel(){
+  var p=payroll(S.team,S.employees,S.shifts);
+  var opts=[['week','This week'],['last','Last week'],['biweekly','Biweekly (last + this week)'],['custom','Custom']];
+  var empById={};S.employees.forEach(function(e){empById[e.id]=e});
+  var rows=S.shifts.map(function(s){
+    var h=s.clock_out?shiftHours(s):null;
+    return '<tr><td>'+esc(empName(s.employee_id))+'</td><td>'+esc(fmtDate(s.clock_in))+'</td><td>'+esc(fmtTime(s.clock_in))+'</td><td>'+(s.clock_out?esc(fmtTime(s.clock_out))+(ymd(new Date(s.clock_out))!==ymd(new Date(s.clock_in))?' <span class="form-note">+1d</span>':''):'<span class="team-badge st-in">Open</span>')+'</td>'+
+      '<td>'+(s.break_minutes||0)+'</td><td>'+(h==null?'—':hrs(h))+'</td><td>'+esc(s.source)+'</td><td class="team-note">'+esc(s.note||'')+'</td>'+
+      '<td><input type="checkbox" data-approve="'+esc(s.id)+'"'+(s.approved?' checked':'')+' aria-label="Approved"></td><td><button class="secondary small" type="button" data-edit-shift="'+esc(s.id)+'">Edit</button></td></tr>';
+  }).join('');
+  var sumRows=p.rows.map(function(r){return '<tr><td>'+esc(r.emp.display_name)+'</td><td>'+r.shifts+'</td><td>'+hrs(r.reg)+'</td><td>'+hrs(r.ot)+'</td><td>'+hrs(r.total)+'</td><td>'+money(r.rate)+'</td><td>'+money(r.gross)+'</td></tr>'}).join('');
+  return '<section class="team-panel"><div class="team-panel-head"><h2>Shifts &amp; payroll export</h2><button class="primary" type="button" data-act="add-shift">Add shift</button></div>'+
+    '<div class="team-range"><div class="team-range-btns">'+opts.map(function(o){return '<button type="button" class="'+(S.range===o[0]?'primary':'secondary')+' small" data-range="'+o[0]+'">'+o[1]+'</button>'}).join('')+'</div>'+
+    '<label class="field compact"><span>From</span><input type="date" data-from value="'+ymd(S.from)+'"></label><label class="field compact"><span>To</span><input type="date" data-to value="'+ymd(S.to)+'"></label>'+
+    '<button class="secondary" type="button" data-act="csv">Export Payroll CSV</button></div>'+
+    '<div class="team-summary-grid"><div><span>Regular hours</span><strong>'+hrs(p.sum.reg)+'</strong></div><div><span>Overtime hours</span><strong>'+hrs(p.sum.ot)+'</strong></div><div><span>Total paid hours</span><strong>'+hrs(p.sum.total)+'</strong></div><div><span>Estimated gross pay</span><strong>'+money(p.sum.gross)+'</strong></div></div>'+
+    '<p class="form-note">Overtime is counted per employee per week (Monday–Sunday) above '+hrs(p.thr).replace(/\.00$/,'')+' hours at '+p.mult+'×. Gross pay is before taxes and deductions. Open shifts are not included in totals.</p>'+
+    '<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Shifts</th><th>Regular</th><th>Overtime</th><th>Total hours</th><th>Rate</th><th>Gross pay</th></tr></thead><tbody>'+(sumRows||'<tr><td colspan="7">No employees.</td></tr>')+'<tr class="team-total"><td>Total</td><td></td><td>'+hrs(p.sum.reg)+'</td><td>'+hrs(p.sum.ot)+'</td><td>'+hrs(p.sum.total)+'</td><td></td><td>'+money(p.sum.gross)+'</td></tr></tbody></table></div>'+
+    '<h3 class="team-subhead">Shifts</h3><div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th>Break (min)</th><th>Hours</th><th>Source</th><th>Note</th><th>Approved</th><th></th></tr></thead><tbody>'+(rows||'<tr><td colspan="10">No shifts in this date range.</td></tr>')+'</tbody></table></div></section>';
+}
+
+function managerView(){
+  return (demo?'<p class="team-demo-banner">Preview with sample data (local only)</p>':'')+planBar()+msgHtml()+liveStrip()+roster()+shiftsPanel()+
+    '<dialog class="tp-dialog" id="team-dialog"></dialog><dialog class="tp-dialog" id="pro-dialog"><h2>Pro plan for larger teams</h2><p>Pro will unlock teams with more than 5 active employees. It is coming soon, and there is no payment today.</p><p>Free up to 5 active employees · Pro plan for larger teams coming soon.</p>'+
+    '<form class="newsletter-form team-pro-form" name="newsletter" method="POST" action="/thanks/" data-netlify="true" netlify-honeypot="bot-field"><input type="hidden" name="form-name" value="newsletter"><p class="hp" hidden><label>Leave this empty: <input name="bot-field" tabindex="-1" autocomplete="off"></label></p><label class="field"><span>Email me when Pro is available</span><input type="email" name="email" required maxlength="200" placeholder="you@example.com" autocomplete="email"></label><button class="primary" type="submit">Notify me</button><p class="newsletter-msg" role="status" aria-live="polite"></p></form>'+
+    '<div class="actions"><button class="secondary" type="button" data-act="close-pro">Close</button></div></dialog>';
+}
+
+function employeeView(){
+  var m=S.memberships[0];
+  if(!m)return '<div class="team-setup-grid">'+joinForm(false)+'<div class="acct-card"><h2>Managing a team?</h2><p>Create a free team for up to 5 active employees.</p><div class="actions"><button class="secondary" type="button" data-act="show-setup">Create a team</button><button class="secondary" type="button" data-act="signout">Sign out</button></div></div></div>'+msgHtml();
+  var open=S.empOpen,st=!open?'out':open.break_started_at?'break':'in';
+  var btns=st==='out'?'<button class="primary team-big-btn" data-punch="clock_in">Clock In</button>':
+    st==='in'?'<button class="secondary team-big-btn" data-punch="start_break">Start Break</button><button class="primary team-big-btn" data-punch="clock_out">Clock Out</button>':
+    '<button class="primary team-big-btn" data-punch="end_break">End Break</button><button class="secondary team-big-btn" data-punch="clock_out">Clock Out</button>';
+  var timer=open?'<div class="team-emp-timer" data-elapsed="'+esc(open.clock_in)+'" data-break="'+((open.break_minutes||0)*60000+(open.break_started_at?0:0))+'">'+elapsed(open.clock_in,(open.break_minutes||0)*60000)+'</div><p class="form-note">Clocked in at '+esc(fmtTime(open.clock_in))+(open.break_started_at?' · on break since '+esc(fmtTime(open.break_started_at)):'')+'</p>':'<p class="form-note">You are clocked out.</p>';
+  var mon=startOfWeek(new Date()),wk=(S.empShifts||[]).filter(function(s){return new Date(s.clock_in)>=mon});
+  var wkH=wk.reduce(function(a,s){return a+(s.clock_out?shiftHours(s):shiftHours(s,Date.now()))},0);
+  var rows=(S.empShifts||[]).map(function(s){return '<tr><td>'+esc(fmtDate(s.clock_in))+'</td><td>'+esc(fmtTime(s.clock_in))+'</td><td>'+(s.clock_out?esc(fmtTime(s.clock_out)):'<span class="team-badge st-in">Open</span>')+'</td><td>'+(s.break_minutes||0)+'</td><td>'+(s.clock_out?hrs(shiftHours(s)):'—')+'</td><td>'+(s.approved?'Yes':'—')+'</td></tr>'}).join('');
+  return (demo?'<p class="team-demo-banner">Preview with sample data (local only)</p>':'')+'<div class="team-planbar"><div><strong>'+esc(m.team_name)+'</strong><span class="team-plan-label">'+esc(m.display_name)+'</span></div><div class="actions"><button class="secondary" type="button" data-act="signout">Sign out</button></div></div>'+msgHtml()+
+    '<section class="team-panel team-emp-clock"><h2>My time clock</h2>'+badge(st)+timer+'<div class="team-emp-btns">'+btns+'</div></section>'+
+    '<section class="team-panel"><div class="team-panel-head"><h2>My recent shifts</h2><span class="form-note">This week: <strong>'+hrs(wkH)+'</strong> hours</span></div><div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Date</th><th>In</th><th>Out</th><th>Break (min)</th><th>Hours</th><th>Approved</th></tr></thead><tbody>'+(rows||'<tr><td colspan="6">No shifts yet.</td></tr>')+'</tbody></table></div></section>';
+}
+
+function render(){
+  clearInterval(tick);
+  if(demo==='signedout'){app.innerHTML=authCard();bindCommon();return}
+  if(demo==='manager'||demo==='employee'){
+    if(!S.team){var d=demoData(demo);S.team=d.team;S.employees=d.employees;S.shifts=d.shifts.filter(function(s){return new Date(s.clock_in)>=S.from});S.allShifts=d.shifts;S.open=d.open;
+      S.memberships=[{team_id:'demo-team',team_name:d.team.name,employee_id:'e2',display_name:'Jordan Lee',hourly_rate:17.5,active:true}];
+      S.empOpen={clock_in:new Date(Date.now()-2.4*3600000).toISOString(),break_started_at:null,break_minutes:0};
+      S.empShifts=d.shifts.filter(function(s){return s.employee_id==='e2'&&s.clock_out}).sort(function(a,b){return new Date(b.clock_in)-new Date(a.clock_in)});
+      S.empShifts.unshift({clock_in:S.empOpen.clock_in,clock_out:null,break_minutes:0,approved:false});
+    }
+    app.innerHTML=demo==='manager'?managerView():employeeView();bindCommon();startTick();return;
+  }
+  if(!user){app.innerHTML=authCard();bindCommon();return}
+  if(S.view==='employee'||(!S.team&&S.memberships.length&&!S.forceManagerSetup)){app.innerHTML=employeeView();bindCommon();startTick();return}
+  if(!S.team){app.innerHTML=setupView();bindCommon();return}
+  app.innerHTML=managerView();bindCommon();startTick();
+}
+function startTick(){tick=setInterval(function(){$$('[data-elapsed]').forEach(function(el){el.textContent=elapsed(el.getAttribute('data-elapsed'),+el.getAttribute('data-break')||0)})},1000)}
+
+/* ---------- dialogs ---------- */
+function dialog(html){var d=$('#team-dialog');d.innerHTML=html;if(!d.open)d.showModal();return d}
+function empDialog(emp){
+  var d=dialog('<h2>'+(emp?'Edit employee':'Add employee')+'</h2><form id="emp-form"><label class="field"><span>Name</span><input name="name" maxlength="80" required value="'+esc(emp?emp.display_name:'')+'"></label>'+
+    '<label class="field"><span>Hourly rate ($)</span><input name="rate" type="number" min="0" step="0.01" value="'+esc(emp?num(emp.hourly_rate):'')+'" placeholder="0.00"></label>'+
+    (emp?'':'<label class="field"><span>4-digit PIN (optional)</span><input name="pin" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" autocomplete="off"></label>')+
+    '<div class="actions"><button class="primary" type="submit">Save</button><button class="secondary" type="button" data-close>Cancel</button></div><p class="acct-msg" role="status"></p></form>');
+  $('[data-close]',d).onclick=function(){d.close()};
+  $('#emp-form',d).onsubmit=async function(e){e.preventDefault();var f=e.target,m=$('.acct-msg',f);m.textContent='Saving…';
+    if(demo){d.close();return flash('Preview mode: changes are not saved.')}
+    try{
+      var name=f.name.value.trim(),rate=Math.max(0,num(f.rate.value));
+      if(!name)throw new Error('Enter a name.');
+      if(emp){var u=await C.from('team_employees').update({display_name:name,hourly_rate:rate}).eq('id',emp.id);if(u.error)throw u.error}
+      else{
+        var pin=f.pin.value.trim();if(pin&&!/^[0-9]{4,6}$/.test(pin))throw new Error('PIN must be 4 to 6 digits.');
+        var ins=await C.from('team_employees').insert({team_id:S.team.id,display_name:name,hourly_rate:rate}).select('id').single();if(ins.error)throw ins.error;
+        if(pin){var p=await C.rpc('set_employee_pin',{p_employee_id:ins.data.id,p_pin:pin});if(p.error)throw p.error}
+      }
+      d.close();await reload();flash(emp?'Employee updated.':'Employee added.');
+    }catch(err){m.textContent=errText(err);m.classList.add('error')}
+  };
+}
+function pinDialog(emp){
+  var d=dialog('<h2>'+(emp.pin_set?'Reset':'Set')+' PIN for '+esc(emp.display_name)+'</h2><form id="pin-form"><label class="field"><span>New PIN (4 to 6 digits)</span><input name="pin" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" autocomplete="off" required></label><p class="form-note">Each employee needs a different PIN, because the PIN identifies them when they join with the invite code.</p><div class="actions"><button class="primary" type="submit">Save PIN</button><button class="secondary" type="button" data-close>Cancel</button></div><p class="acct-msg" role="status"></p></form>');
+  $('[data-close]',d).onclick=function(){d.close()};
+  $('#pin-form',d).onsubmit=async function(e){e.preventDefault();var f=e.target,m=$('.acct-msg',f);
+    var pin=f.pin.value.trim();if(!/^[0-9]{4,6}$/.test(pin)){m.textContent='PIN must be 4 to 6 digits.';m.classList.add('error');return}
+    if(demo){d.close();return flash('Preview mode: changes are not saved.')}
+    var p=await C.rpc('set_employee_pin',{p_employee_id:emp.id,p_pin:pin});
+    if(p.error){m.textContent=errText(p.error);m.classList.add('error');return}
+    d.close();await reload();flash('PIN saved for '+emp.display_name+'.');
+  };
+}
+function shiftDialog(s){
+  var isNew=!s;
+  var empOpts=S.employees.filter(function(e){return e.active||(s&&e.id===s.employee_id)}).map(function(e){return '<option value="'+esc(e.id)+'"'+(s&&s.employee_id===e.id?' selected':'')+'>'+esc(e.display_name)+'</option>'}).join('');
+  var d=dialog('<h2>'+(isNew?'Add shift':'Edit shift')+'</h2><form id="shift-form"><label class="field"><span>Employee</span><select name="emp"'+(isNew?'':' disabled')+'>'+empOpts+'</select></label>'+
+    '<label class="field"><span>Clock in</span><input type="datetime-local" name="cin" required value="'+esc(s?toLocalInput(s.clock_in):'')+'"></label>'+
+    '<label class="field"><span>Clock out</span><input type="datetime-local" name="cout" value="'+esc(s?toLocalInput(s.clock_out):'')+'"></label>'+
+    '<label class="field"><span>Break (minutes)</span><input type="number" name="brk" min="0" step="1" value="'+esc(s?s.break_minutes||0:0)+'"></label>'+
+    '<label class="field"><span>Note</span><input name="note" maxlength="500" value="'+esc(s&&s.note||'')+'"></label>'+
+    '<div class="actions"><button class="primary" type="submit">Save</button>'+(isNew?'':'<button class="secondary danger" type="button" data-del>Delete shift</button>')+'<button class="secondary" type="button" data-close>Cancel</button></div><p class="acct-msg" role="status"></p></form>');
+  $('[data-close]',d).onclick=function(){d.close()};
+  var del=$('[data-del]',d);if(del)del.onclick=async function(){if(!confirm('Delete this shift?'))return;if(demo){d.close();return}
+    var r=await C.from('team_shifts').delete().eq('id',s.id);if(r.error){$('.acct-msg',d).textContent=errText(r.error);return}d.close();await reload();flash('Shift deleted.');};
+  $('#shift-form',d).onsubmit=async function(e){e.preventDefault();var f=e.target,m=$('.acct-msg',f);
+    var cin=fromLocalInput(f.cin.value),cout=fromLocalInput(f.cout.value);
+    if(!cin){m.textContent='Enter a clock-in time.';return}
+    if(cout&&new Date(cout)<new Date(cin)){m.textContent='Clock out must be after clock in.';return}
+    if(demo){d.close();return flash('Preview mode: changes are not saved.')}
+    var row={clock_in:cin,clock_out:cout,break_minutes:Math.max(0,parseInt(f.brk.value,10)||0),note:f.note.value.trim()||null};
+    if(cout)row.break_started_at=null;
+    var r;
+    if(isNew){row.team_id=S.team.id;row.employee_id=f.emp.value;row.source='manager';r=await C.from('team_shifts').insert(row)}
+    else r=await C.from('team_shifts').update(row).eq('id',s.id);
+    if(r.error){m.textContent=/duplicate|unique/i.test(r.error.message)?'That employee already has an open shift.':errText(r.error);m.classList.add('error');return}
+    d.close();await reload();flash('Shift saved.');
+  };
+}
+
+/* ---------- CSV ---------- */
+function csvCell(v){v=String(v==null?'':v);if(/^[=+\-@\t\r]/.test(v))v="'"+v;return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}
+function exportCsv(){
+  var p=payroll(S.team,S.employees,S.shifts),lines=[];
+  lines.push(['Team',S.team.name]);lines.push(['Period',ymd(S.from)+' to '+ymd(S.to)]);lines.push(['Note','Gross pay before taxes and deductions. Weekly overtime over '+p.thr+' h at '+p.mult+'x.']);lines.push([]);
+  lines.push(['Employee','Shifts','Regular hours','Overtime hours','Total hours','Hourly rate','Estimated gross pay']);
+  p.rows.forEach(function(r){lines.push([r.emp.display_name,r.shifts,hrs(r.reg),hrs(r.ot),hrs(r.total),r.rate.toFixed(2),r.gross.toFixed(2)])});
+  lines.push(['Total','',hrs(p.sum.reg),hrs(p.sum.ot),hrs(p.sum.total),'',p.sum.gross.toFixed(2)]);lines.push([]);
+  lines.push(['Employee','Date','Clock in','Clock out','Break minutes','Paid hours','Approved','Source','Note']);
+  S.shifts.slice().sort(function(a,b){return empName(a.employee_id).localeCompare(empName(b.employee_id))||new Date(a.clock_in)-new Date(b.clock_in)}).forEach(function(s){
+    lines.push([empName(s.employee_id),ymd(new Date(s.clock_in)),new Date(s.clock_in).toLocaleString('en-US'),s.clock_out?new Date(s.clock_out).toLocaleString('en-US'):'Open',s.break_minutes||0,s.clock_out?hrs(shiftHours(s)):'',s.approved?'Yes':'No',s.source,s.note||'']);
+  });
+  var csv=lines.map(function(r){return r.map(csvCell).join(',')}).join('\r\n');
+  var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  a.download='payroll-'+S.team.name.replace(/[^a-z0-9]+/gi,'-').toLowerCase()+'-'+ymd(S.from)+'-to-'+ymd(S.to)+'.csv';
+  document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},500);
+}
+async function copyText(t){try{await navigator.clipboard.writeText(t);flash('Copied.')}catch(e){flash('Copy failed. Select the text and copy it manually.',true)}}
+
+/* ---------- events ---------- */
+function bindCommon(){
+  $$('[data-tab]',app).forEach(function(b){b.onclick=function(){S.signedTab=b.getAttribute('data-tab');S.authMsg='';render()}});
+  var af=$('#team-auth',app);
+  if(af)af.onsubmit=async function(e){e.preventDefault();var m=$('.acct-msg',af.parentNode);
+    if(!A){m.textContent='Sign-in could not load. Reload the page.';return}
+    af.querySelectorAll('button,input').forEach(function(x){x.disabled=true});m.classList.remove('error');m.textContent='Please wait…';
+    try{
+      if(S.signedTab==='signup'){var r=await A.signUp(af.email.value.trim(),af.pw.value);if(r&&r.needsConfirm){m.textContent='Check your email to confirm your account, then sign in.';S.authMsg=m.textContent;af.querySelectorAll('button,input').forEach(function(x){x.disabled=false});return}}
+      else await A.signIn(af.email.value.trim(),af.pw.value);
+      S.authMsg='';
+    }catch(err){m.textContent=err.message;m.classList.add('error');S.authMsg=err.message;S.authBad=true;af.querySelectorAll('button,input').forEach(function(x){x.disabled=false})}
+  };
+  var cf=$('#team-create',app);
+  if(cf)cf.onsubmit=async function(e){e.preventDefault();var m=$('[data-create-msg]',cf);
+    try{var name=cf.name.value.trim();if(!name)throw new Error('Enter a team name.');
+      var r=await C.from('teams').insert({name:name,overtime_threshold_hours:num(cf.thr.value)||40,overtime_multiplier:num(cf.mult.value)||1.5});if(r.error)throw r.error;
+      S.forceManagerSetup=false;S.view='manager';await reload();flash('Team created. Add your employees below.');
+    }catch(err){m.textContent=errText(err);m.classList.add('error')}
+  };
+  var jf=$('#team-join',app);
+  if(jf)jf.onsubmit=async function(e){e.preventDefault();var m=$('[data-join-msg]',jf);
+    var code=jf.code.value.trim().toUpperCase(),pin=jf.pin.value.trim();
+    if(!/^[0-9A-F]{8}$/.test(code)||!/^[0-9]{4,6}$/.test(pin)){m.textContent='Enter the 8-character invite code and your PIN.';m.classList.add('error');return}
+    if(demo){m.textContent='Preview mode.';return}
+    var r=await C.rpc('join_team_with_code',{p_invite_code:code,p_pin:pin});
+    if(r.error){m.textContent=errText(r.error);m.classList.add('error');return}
+    S.view='employee';S.forceManagerSetup=false;await reload();flash('You joined '+((r.data&&r.data.team_name)||'the team')+'.');
+  };
+  var sf=$('#team-settings',app);
+  if(sf)sf.onsubmit=async function(e){e.preventDefault();if(demo)return flash('Preview mode: changes are not saved.');
+    var r=await C.from('teams').update({name:sf.name.value.trim(),overtime_threshold_hours:num(sf.thr.value)||40,overtime_multiplier:num(sf.mult.value)||1.5}).eq('id',S.team.id);
+    if(r.error)return flash(errText(r.error),true);await reload();flash('Settings saved.');};
+  app.onclick=async function(ev){
+    var b=ev.target.closest('button');if(!b||b.type==='submit')return;
+    var act=b.getAttribute('data-act');
+    try{
+      if(act==='signout'){if(demo)return;await A.signOut();return}
+      if(act==='pro'){var pd=$('#pro-dialog');if(pd)pd.showModal();return}
+      if(act==='close-pro'){$('#pro-dialog').close();return}
+      if(act==='add-emp')return empDialog(null);
+      if(act==='add-shift')return shiftDialog(null);
+      if(act==='csv')return exportCsv();
+      if(act==='copy-kiosk')return copyText(KIOSK_BASE+S.team.kiosk_token);
+      if(act==='copy-invite')return copyText(S.team.invite_code);
+      if(act==='show-setup'){S.forceManagerSetup=true;S.view='manager';return render()}
+      if(act==='rotate'){
+        if(!confirm('Rotate the kiosk link? The old link will stop working on every tablet.'))return;
+        if(demo)return flash('Preview mode: changes are not saved.');
+        var rr=await C.rpc('rotate_kiosk_token',{p_team_id:S.team.id});if(rr.error)throw rr.error;await reload();flash('Kiosk link rotated. Open the new link on your tablet.');return}
+      var ee=b.getAttribute('data-edit-emp');if(ee)return empDialog(S.employees.filter(function(x){return x.id===ee})[0]);
+      var pe=b.getAttribute('data-pin-emp');if(pe)return pinDialog(S.employees.filter(function(x){return x.id===pe})[0]);
+      var te=b.getAttribute('data-toggle-emp');if(te){var emp=S.employees.filter(function(x){return x.id===te})[0];if(demo)return flash('Preview mode: changes are not saved.');
+        var tr=await C.from('team_employees').update({active:!emp.active}).eq('id',emp.id);if(tr.error)throw tr.error;await reload();flash(emp.active?'Employee deactivated.':'Employee reactivated.');return}
+      var es=b.getAttribute('data-edit-shift');if(es)return shiftDialog(S.shifts.filter(function(x){return x.id===es})[0]);
+      var rg=b.getAttribute('data-range');if(rg){if(rg!=='custom')setRange(rg);else S.range='custom';
+        if(demo){S.shifts=(S.allShifts||[]).filter(function(s){var d=new Date(s.clock_in);return d>=S.from&&d<addDays(S.to,1)});return render()}
+        return reload()}
+      var pu=b.getAttribute('data-punch');if(pu){if(demo)return flash('Preview mode: punches are not saved.');b.disabled=true;
+        var pr=await C.rpc('employee_punch',{p_employee_id:S.memberships[0].employee_id,p_action:pu});if(pr.error)throw pr.error;
+        await reload();flash({clock_in:'Clocked in.',start_break:'Break started.',end_break:'Break ended.',clock_out:'Clocked out.'}[pu]);return}
+    }catch(err){flash(errText(err),true);b.disabled=false}
+  };
+  app.onchange=async function(ev){
+    var t=ev.target;
+    if(t.hasAttribute('data-approve')){if(demo)return;var r=await C.from('team_shifts').update({approved:t.checked}).eq('id',t.getAttribute('data-approve'));if(r.error){flash(errText(r.error),true);t.checked=!t.checked}return}
+    if(t.hasAttribute('data-from')||t.hasAttribute('data-to')){
+      var f=parseYmd($('[data-from]',app).value),to=parseYmd($('[data-to]',app).value);if(!f||!to)return;if(to<f){var x=f;f=to;to=x}
+      S.from=f;S.to=to;S.range='custom';
+      if(demo){S.shifts=(S.allShifts||[]).filter(function(s){var d=new Date(s.clock_in);return d>=S.from&&d<addDays(S.to,1)});return render()}
+      reload();
+    }
+  };
+}
+
+/* ---------- boot ---------- */
+setRange('week');
+function boot(){
+  A=window.TPAuth;
+  if(!A){if(demo){render();return}app.innerHTML='<p class="notice">The Team Time Clock could not load. Check your connection and reload the page.</p>';return}
+  C=A.client;
+  if(demo){render();return}
+  var lastUid=undefined;
+  A.onChange(function(st){
+    var uid=st.user?st.user.id:null;
+    user=st.user||null;
+    if(uid===lastUid)return;lastUid=uid;
+    S.team=null;S.memberships=[];S.view=null;S.forceManagerSetup=false;S.msg='';
+    if(!user){render();return}
+    app.innerHTML='<p class="notice">Loading your team…</p>';
+    reload();
+  });
+  clearInterval(refreshTimer);
+  refreshTimer=setInterval(function(){if(user&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]')&&S.team&&S.view!=='employee')reload(true)},60000);
+}
+if(window.TPAuth)boot();else{var tries=0;var w=setInterval(function(){tries++;if(window.TPAuth){clearInterval(w);boot()}else if(tries>100){clearInterval(w);boot()}},100)}
+})();

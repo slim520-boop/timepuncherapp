@@ -1,6 +1,6 @@
 # TimePuncher
 
-Free, browser-based time calculators. Live at https://timepuncher-app.netlify.app
+Free, browser-based time calculators. Live at https://time-puncher.com
 
 Static site: no build step. The repository root is the publish directory.
 

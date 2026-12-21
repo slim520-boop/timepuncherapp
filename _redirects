@@ -1,0 +1,3 @@
+/privacy /privacy.html 301
+/privacy/ /privacy.html 301
+https://timepuncher-app.netlify.app/* https://time-puncher.com/:splat 301!
