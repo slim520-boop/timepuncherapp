@@ -5,9 +5,10 @@ if(!app)return;
 var EMP_COLS='id,team_id,user_id,display_name,hourly_rate,pin_set,active,created_at';
 var SHIFT_COLS='id,team_id,employee_id,clock_in,clock_out,break_started_at,break_minutes,approved,note,source,created_at';
 var TEAM_COLS='id,owner_id,name,plan,max_employees,overtime_threshold_hours,overtime_multiplier,kiosk_token,invite_code,created_at,stripe_customer_id,stripe_subscription_id,subscription_status,current_period_end';
+var IMG_COLS='id,shift_id,uploaded_by,path,created_at,expires_at',IMG_MAX=5,IMG_BUCKET='shift-proof';
 var KIOSK_BASE='https://time-puncher.com/team/kiosk/?t=';
 var A=null,C=null,user=null;
-var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
+var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,images:[],imagesReady:false,range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
 var tick=null,refreshTimer=null;
 var demo=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?new URLSearchParams(location.search).get('demo'):null;
 var PLAN_NOTE='Free up to 5 active employees · Team Pro $9/mo up to 25 · Team Unlimited $15/mo unlimited';
@@ -102,29 +103,36 @@ async function loadManager(){
   var t=await C.from('teams').select(TEAM_COLS).order('created_at').limit(1);
   if(t.error)throw t.error;
   S.team=t.data&&t.data[0]||null;
-  if(!S.team){S.employees=[];S.shifts=[];S.open=[];S.pinSecurity=null;return}
+  if(!S.team){S.employees=[];S.shifts=[];S.open=[];S.pinSecurity=null;S.images=[];return}
   var b=rangeBounds();
   var rs=await Promise.all([
     C.from('team_employees').select(EMP_COLS).eq('team_id',S.team.id).order('display_name'),
     C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).gte('clock_in',b.start).lt('clock_in',b.end).order('clock_in',{ascending:false}),
     C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).is('clock_out',null),
-    C.rpc('get_team_pin_security',{p_team_id:S.team.id})
+    C.rpc('get_team_pin_security',{p_team_id:S.team.id}),
+    C.from('team_shift_attachments').select(IMG_COLS+',team_shifts!inner(clock_in)').eq('team_id',S.team.id).gte('team_shifts.clock_in',b.start).lt('team_shifts.clock_in',b.end).order('created_at')
   ]);
   for(var i=0;i<3;i++){if(rs[i].error)throw rs[i].error}
   S.employees=rs[0].data||[];S.shifts=rs[1].data||[];S.open=rs[2].data||[];
   S.pinSecurity=(rs[3]&&!rs[3].error&&rs[3].data)?rs[3].data:null;
+  setImages(rs[4]);
 }
+// Images are an extra: if they cannot load, the rest of the dashboard still works.
+function setImages(r){S.imagesReady=!!(r&&!r.error);S.images=S.imagesReady&&r.data||[]}
+function imagesOf(shiftId){return S.images.filter(function(i){return i.shift_id===shiftId})}
 async function loadMemberships(){
   var r=await C.rpc('my_team_memberships');if(r.error)throw r.error;
   S.memberships=r.data||[];
   var m=S.memberships[0];
-  if(!m){S.empShifts=[];return}
+  if(!m){S.empShifts=[];S.images=[];return}
   var rs=await Promise.all([
     C.from('team_shifts').select(SHIFT_COLS).eq('employee_id',m.employee_id).is('clock_out',null).limit(1),
     C.from('team_shifts').select(SHIFT_COLS).eq('employee_id',m.employee_id).order('clock_in',{ascending:false}).limit(30)
   ]);
   rs.forEach(function(x){if(x.error)throw x.error});
   S.empOpen=rs[0].data&&rs[0].data[0]||null;S.empShifts=rs[1].data||[];
+  var ids=S.empShifts.map(function(s){return s.id});
+  setImages(ids.length?await C.from('team_shift_attachments').select(IMG_COLS).in('shift_id',ids).order('created_at'):{data:[]});
 }
 async function reload(keepMsg){
   if(demo)return render();
@@ -243,6 +251,12 @@ function roster(){
     '<label class="field"><span>Overtime multiplier</span><input name="mult" type="number" min="1" max="5" step="0.1" value="'+esc(num(S.team.overtime_multiplier))+'"></label><div class="actions"><button class="secondary" type="submit">Save settings</button></div></form></details></section>';
 }
 
+// Shown on paid plans, and on any plan while a shift still has images.
+function imagesBtn(s,enabled){
+  var n=imagesOf(s.id).length;if(!S.imagesReady||!s.id||(!enabled&&!n))return '';
+  return '<button class="secondary small" type="button" data-images="'+esc(s.id)+'">'+(n?'Images ('+n+')':'Add image')+'</button>';
+}
+
 function shiftsPanel(){
   var p=payroll(S.team,S.employees,S.shifts);
   var opts=[['week','This week'],['last','Last week'],['biweekly','Biweekly (last + this week)'],['custom','Custom']];
@@ -251,7 +265,7 @@ function shiftsPanel(){
     var h=s.clock_out?shiftHours(s):null;
     return '<tr><td>'+esc(empName(s.employee_id))+'</td><td>'+esc(fmtDate(s.clock_in))+'</td><td>'+esc(fmtTime(s.clock_in))+'</td><td>'+(s.clock_out?esc(fmtTime(s.clock_out))+(ymd(new Date(s.clock_out))!==ymd(new Date(s.clock_in))?' <span class="form-note">+1d</span>':''):'<span class="team-badge st-in">Open</span>')+'</td>'+
       '<td>'+(s.break_minutes||0)+'</td><td>'+(h==null?'—':hrs(h))+'</td><td>'+esc(s.source)+'</td><td class="team-note">'+esc(s.note||'')+'</td>'+
-      '<td><input type="checkbox" data-approve="'+esc(s.id)+'"'+(s.approved?' checked':'')+' aria-label="Approved"></td><td><button class="secondary small" type="button" data-edit-shift="'+esc(s.id)+'">Edit</button></td></tr>';
+      '<td><input type="checkbox" data-approve="'+esc(s.id)+'"'+(s.approved?' checked':'')+' aria-label="Approved"></td><td class="team-shift-btns is-pinned">'+imagesBtn(s,planOf()!=='free')+'<button class="secondary small" type="button" data-edit-shift="'+esc(s.id)+'">Edit</button></td></tr>';
   }).join('');
   var sumRows=p.rows.map(function(r){return '<tr><td>'+esc(r.emp.display_name)+'</td><td>'+r.shifts+'</td><td>'+hrs(r.reg)+'</td><td>'+hrs(r.ot)+'</td><td>'+hrs(r.total)+'</td><td>'+money(r.rate)+'</td><td>'+money(r.gross)+'</td></tr>'}).join('');
   return '<section class="team-panel"><div class="team-panel-head"><h2>Shifts &amp; payroll export</h2><button class="primary" type="button" data-act="add-shift">Add shift</button></div>'+
@@ -261,7 +275,7 @@ function shiftsPanel(){
     '<div class="team-summary-grid"><div><span>Regular hours</span><strong>'+hrs(p.sum.reg)+'</strong></div><div><span>Overtime hours</span><strong>'+hrs(p.sum.ot)+'</strong></div><div><span>Total paid hours</span><strong>'+hrs(p.sum.total)+'</strong></div><div><span>Estimated gross pay</span><strong>'+money(p.sum.gross)+'</strong></div></div>'+
     '<p class="form-note">Overtime is counted per employee per week (Monday–Sunday) above '+hrs(p.thr).replace(/\.00$/,'')+' hours at '+p.mult+'×. Gross pay is before taxes and deductions. Open shifts are not included in totals.</p>'+
     '<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Shifts</th><th>Regular</th><th>Overtime</th><th>Total hours</th><th>Rate</th><th>Gross pay</th></tr></thead><tbody>'+(sumRows||'<tr><td colspan="7">No employees.</td></tr>')+'<tr class="team-total"><td>Total</td><td></td><td>'+hrs(p.sum.reg)+'</td><td>'+hrs(p.sum.ot)+'</td><td>'+hrs(p.sum.total)+'</td><td></td><td>'+money(p.sum.gross)+'</td></tr></tbody></table></div>'+
-    '<h3 class="team-subhead">Shifts</h3><div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th>Break (min)</th><th>Hours</th><th>Source</th><th>Note</th><th>Approved</th><th></th></tr></thead><tbody>'+(rows||'<tr><td colspan="10">No shifts in this date range.</td></tr>')+'</tbody></table></div></section>';
+    '<h3 class="team-subhead">Shifts</h3>'+(S.imagesReady&&planOf()==='free'?'<p class="form-note">Want screenshots or photos attached to shifts? <button class="link-btn" type="button" data-act="pro">See Team Pro</button></p>':'')+'<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th>Break (min)</th><th>Hours</th><th>Source</th><th>Note</th><th>Approved</th><th class="is-pinned"></th></tr></thead><tbody>'+(rows||'<tr><td colspan="10">No shifts in this date range.</td></tr>')+'</tbody></table></div></section>';
 }
 
 function pinReasonLabel(r){
@@ -303,7 +317,7 @@ function managerView(){
     '<dialog class="tp-dialog" id="team-dialog"></dialog><dialog class="tp-dialog team-pricing-dialog" id="pro-dialog" aria-labelledby="pro-dialog-title"><div class="team-pricing-head"><h2 id="pro-dialog-title">Choose your team plan</h2><button class="secondary small" type="button" data-act="close-pro" aria-label="Close pricing">Close</button></div>'+
     '<p class="form-note">Flat monthly price per team. Billed securely through Stripe. Cancel anytime.</p>'+
     '<div class="team-pricing-grid">'+
-    '<div class="team-price-card'+(planOf()==='pro'?' is-current':'')+'"><h3>Team Pro</h3><p class="team-price"><strong>$9</strong><span>/month</span></p><ul><li>Up to 25 active employees</li><li>PIN kiosk + phone clock-in</li><li>Shift approvals</li><li>Payroll CSV export</li><li>Cancel anytime</li></ul>'+priceBtn('pro')+'</div>'+
+    '<div class="team-price-card'+(planOf()==='pro'?' is-current':'')+'"><h3>Team Pro</h3><p class="team-price"><strong>$9</strong><span>/month</span></p><ul><li>Up to 25 active employees</li><li>PIN kiosk + phone clock-in</li><li>Screenshots and photos on shifts</li><li>Shift approvals</li><li>Payroll CSV export</li><li>Cancel anytime</li></ul>'+priceBtn('pro')+'</div>'+
     '<div class="team-price-card is-featured'+(planOf()==='unlimited'?' is-current':'')+'"><h3>Team Unlimited</h3><p class="team-price"><strong>$15</strong><span>/month</span></p><ul><li>Unlimited active employees</li><li>Everything in Pro</li><li>Cancel anytime</li></ul>'+priceBtn('unlimited')+'</div>'+
     '</div><p class="acct-msg team-billing-msg" id="pro-dialog-msg" role="status" aria-live="polite"></p>'+
     (hasBilling()&&planOf()!=='free'?'<p class="form-note">Already subscribed? Use <button class="link-btn" type="button" data-act="billing-portal">Manage billing</button> to switch plans, update your card or cancel.</p>':'')+
@@ -320,21 +334,23 @@ function employeeView(){
   var timer=open?'<div class="team-emp-timer" data-elapsed="'+esc(open.clock_in)+'" data-break="'+((open.break_minutes||0)*60000+(open.break_started_at?0:0))+'">'+elapsed(open.clock_in,(open.break_minutes||0)*60000)+'</div><p class="form-note">Clocked in at '+esc(fmtTime(open.clock_in))+(open.break_started_at?' · on break since '+esc(fmtTime(open.break_started_at)):'')+'</p>':'<p class="form-note">You are clocked out.</p>';
   var mon=startOfWeek(new Date()),wk=(S.empShifts||[]).filter(function(s){return new Date(s.clock_in)>=mon});
   var wkH=wk.reduce(function(a,s){return a+(s.clock_out?shiftHours(s):shiftHours(s,Date.now()))},0);
-  var rows=(S.empShifts||[]).map(function(s){return '<tr><td>'+esc(fmtDate(s.clock_in))+'</td><td>'+esc(fmtTime(s.clock_in))+'</td><td>'+(s.clock_out?esc(fmtTime(s.clock_out)):'<span class="team-badge st-in">Open</span>')+'</td><td>'+(s.break_minutes||0)+'</td><td>'+(s.clock_out?hrs(shiftHours(s)):'—')+'</td><td>'+(s.approved?'Yes':'—')+'</td></tr>'}).join('');
+  var imgs=S.imagesReady&&(m.images_enabled||S.images.length>0);
+  var rows=(S.empShifts||[]).map(function(s){return '<tr><td>'+esc(fmtDate(s.clock_in))+'</td>'+(imgs?'<td class="team-shift-btns">'+imagesBtn(s,m.images_enabled&&m.active&&!s.approved)+'</td>':'')+'<td>'+esc(fmtTime(s.clock_in))+'</td><td>'+(s.clock_out?esc(fmtTime(s.clock_out)):'<span class="team-badge st-in">Open</span>')+'</td><td>'+(s.break_minutes||0)+'</td><td>'+(s.clock_out?hrs(shiftHours(s)):'—')+'</td><td>'+(s.approved?'Yes':'—')+'</td></tr>'}).join('');
   return (demo?'<p class="team-demo-banner">Preview with sample data (local only)</p>':'')+'<div class="team-planbar"><div><strong>'+esc(m.team_name)+'</strong><span class="team-plan-label">'+esc(m.display_name)+'</span></div><div class="actions"><button class="secondary" type="button" data-act="signout">Sign out</button></div></div>'+msgHtml()+
     '<section class="team-panel team-emp-clock"><h2>My time clock</h2>'+badge(st)+timer+'<div class="team-emp-btns">'+btns+'</div></section>'+
-    '<section class="team-panel"><div class="team-panel-head"><h2>My recent shifts</h2><span class="form-note">This week: <strong>'+hrs(wkH)+'</strong> hours</span></div><div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Date</th><th>In</th><th>Out</th><th>Break (min)</th><th>Hours</th><th>Approved</th></tr></thead><tbody>'+(rows||'<tr><td colspan="6">No shifts yet.</td></tr>')+'</tbody></table></div></section>';
+    '<section class="team-panel"><div class="team-panel-head"><h2>My recent shifts</h2><span class="form-note">This week: <strong>'+hrs(wkH)+'</strong> hours</span></div><div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Date</th>'+(imgs?'<th>Images</th>':'')+'<th>In</th><th>Out</th><th>Break (min)</th><th>Hours</th><th>Approved</th></tr></thead><tbody>'+(rows||'<tr><td colspan="'+(imgs?7:6)+'">No shifts yet.</td></tr>')+'</tbody></table></div>'+(imgs&&m.images_enabled?'<p class="form-note">Add screenshots or photos to a shift to show the work you did. Your manager can see them.</p>':'')+'</section><dialog class="tp-dialog" id="team-dialog"></dialog>';
 }
 
 function render(){
   clearInterval(tick);
   if(demo==='signedout'){app.innerHTML=authCard();bindCommon();return}
   if(demo==='manager'||demo==='employee'){
-    if(!S.team){var d=demoData(demo);S.team=d.team;S.employees=d.employees;S.shifts=d.shifts.filter(function(s){return new Date(s.clock_in)>=S.from});S.allShifts=d.shifts;S.open=d.open;S.pinSecurity=d.pinSecurity;
-      S.memberships=[{team_id:'demo-team',team_name:d.team.name,employee_id:'e2',display_name:'Jordan Lee',active:true}];
+    if(!S.team){var d=demoData(demo);S.team=d.team;S.employees=d.employees;S.shifts=d.shifts.filter(function(s){return new Date(s.clock_in)>=S.from});S.allShifts=d.shifts;S.open=d.open;S.pinSecurity=d.pinSecurity;if(new URLSearchParams(location.search).get('plan'))S.team.plan=new URLSearchParams(location.search).get('plan');
+      S.imagesReady=true;S.images=d.shifts.filter(function(s){return s.employee_id==='e2'&&s.clock_out}).slice(-1).map(function(s){return {id:'img1',shift_id:s.id,uploaded_by:'demo-emp',path:'demo',created_at:s.clock_out,expires_at:addDays(new Date(s.clock_out),90).toISOString()}});
+      S.memberships=[{team_id:'demo-team',team_name:d.team.name,employee_id:'e2',display_name:'Jordan Lee',active:true,images_enabled:true}];
       S.empOpen={clock_in:new Date(Date.now()-2.4*3600000).toISOString(),break_started_at:null,break_minutes:0};
       S.empShifts=d.shifts.filter(function(s){return s.employee_id==='e2'&&s.clock_out}).sort(function(a,b){return new Date(b.clock_in)-new Date(a.clock_in)});
-      S.empShifts.unshift({clock_in:S.empOpen.clock_in,clock_out:null,break_minutes:0,approved:false});
+      S.empShifts.unshift({id:'eo',clock_in:S.empOpen.clock_in,clock_out:null,break_minutes:0,approved:false});
     }
     app.innerHTML=demo==='manager'?managerView():employeeView();bindCommon();startTick();return;
   }
@@ -404,6 +420,76 @@ function shiftDialog(s){
     if(r.error){m.textContent=/duplicate|unique/i.test(r.error.message)?'That employee already has an open shift.':errText(r.error);m.classList.add('error');return}
     d.close();await reload();flash('Shift saved.');
   };
+}
+
+/* ---------- screenshots and photos on shifts ---------- */
+// Redraws the picture as a JPEG. This shrinks it and drops camera and location details.
+async function toJpeg(file){
+  var url=URL.createObjectURL(file),img=new Image();
+  try{
+    img.src=url;
+    try{await img.decode()}catch(e){throw new Error('That file could not be opened as an image. Try a JPG or PNG.')}
+    var k=Math.min(1,2000/Math.max(img.naturalWidth,img.naturalHeight)),c=document.createElement('canvas');
+    c.width=Math.max(1,Math.round(img.naturalWidth*k));c.height=Math.max(1,Math.round(img.naturalHeight*k));
+    var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,0,c.width,c.height);
+    for(var q of [.85,.7,.5]){var b=await new Promise(function(r){c.toBlob(r,'image/jpeg',q)});if(b&&b.size<=3000000)return b}
+    throw new Error('That image is too large. Try a smaller one.');
+  }finally{URL.revokeObjectURL(url)}
+}
+function imagesDialog(s){
+  var asEmp=S.view==='employee'||demo==='employee',m=S.memberships[0],me=user?user.id:'demo-emp',changed=false,busy=false,note='',bad=false;
+  var canAdd=asEmp?!!(m&&m.images_enabled&&m.active&&!s.approved):planOf()!=='free';
+  var d=dialog('');
+  d.onclose=function(){d.onclose=null;d.onpaste=null;d.innerHTML='';if(changed)reload(true)};
+  function say(t,b){note=t||'';bad=!!b;var el=$('.acct-msg',d);if(el){el.textContent=note;el.classList.toggle('error',bad)}}
+  async function draw(){
+    var list=imagesOf(s.id),full=list.length>=IMG_MAX;
+    d.innerHTML='<h2>Shift images</h2><p class="form-note">'+esc((asEmp?'':empName(s.employee_id)+' · ')+fmtDate(s.clock_in)+', '+fmtTime(s.clock_in)+(s.clock_out?' to '+fmtTime(s.clock_out):''))+'</p>'+
+      '<div class="team-images">'+list.map(function(i){
+        var mine=i.uploaded_by===me,del=asEmp?mine&&!s.approved:true;
+        return '<figure data-img="'+esc(i.id)+'"><button type="button" class="team-image" data-zoom aria-label="Show larger image"><span class="form-note">Loading…</span></button><figcaption><span>'+(mine?'You':asEmp?'Manager':i.uploaded_by===S.team.owner_id?'Manager':'Employee')+', '+esc(fmtDateTime(i.created_at))+'</span>'+(del?'<button class="link-btn" type="button" data-remove>Remove</button>':'')+'</figcaption></figure>'}).join('')+'</div>'+
+      (list.length?'':'<p class="team-empty">No images on this shift yet.</p>')+
+      (canAdd?'<div class="actions"><label class="primary team-file'+(full?' is-off':'')+'">Add image<input type="file" accept="image/*" multiple'+(full?' disabled':'')+'></label><button class="secondary" type="button" data-close>Done</button></div><p class="form-note">Up to '+IMG_MAX+' per shift. You can also paste a screenshot here. Leave out passwords and private customer details. Images are deleted after 90 days.</p>':
+        '<div class="actions"><button class="secondary" type="button" data-close>Done</button></div>'+(asEmp&&s.approved?'<p class="form-note">This shift is approved, so its images can no longer be changed.</p>':''))+
+      '<p class="acct-msg'+(bad?' error':'')+'" role="status" aria-live="polite">'+esc(note)+'</p>';
+    $('[data-close]',d).onclick=function(){d.close()};
+    var fi=$('input[type=file]',d);if(fi)fi.onchange=function(){add(Array.prototype.slice.call(fi.files))};
+    $$('[data-zoom]',d).forEach(function(b){b.onclick=function(){b.parentNode.classList.toggle('is-large')}});
+    $$('[data-remove]',d).forEach(function(b){b.onclick=function(){remove(b.closest('figure').getAttribute('data-img'))}});
+    if(!list.length)return;
+    var urls={};
+    if(demo)list.forEach(function(i){urls[i.path]=i.url||'../og-image.png'});
+    else{var r=await C.storage.from(IMG_BUCKET).createSignedUrls(list.map(function(i){return i.path}),600);(r.data||[]).forEach(function(u){if(!u.error)urls[u.path]=u.signedUrl})}
+    list.forEach(function(i){var b=$('figure[data-img="'+i.id+'"] .team-image',d);if(!b)return;var u=urls[i.path];
+      function gone(){b.innerHTML='<span class="form-note">Not available. The upload may not have finished.</span>'}
+      if(!u)return gone();var im=new Image();im.alt='Image attached to this shift';im.onerror=gone;im.src=u;b.replaceChildren(im)});
+  }
+  async function add(files){
+    if(busy||!files.length)return;busy=true;var done=0;
+    try{
+      for(var f of files){
+        if(imagesOf(s.id).length>=IMG_MAX)throw new Error('A shift can have up to '+IMG_MAX+' images.');
+        say('Uploading'+(files.length>1?' '+(done+1)+' of '+files.length:'')+'…');
+        var blob=await toJpeg(f);
+        if(demo){S.images.push({id:'img'+Date.now(),shift_id:s.id,uploaded_by:me,path:'demo'+Date.now(),url:URL.createObjectURL(blob),created_at:new Date().toISOString()});done++;continue}
+        var r=await C.rpc('add_shift_image',{p_shift_id:s.id});if(r.error)throw r.error;
+        var u=await C.storage.from(IMG_BUCKET).upload(r.data.path,blob,{contentType:'image/jpeg',upsert:false});
+        if(u.error){await C.rpc('remove_shift_image',{p_image_id:r.data.id});throw u.error}
+        S.images.push({id:r.data.id,shift_id:s.id,uploaded_by:me,path:r.data.path,created_at:new Date().toISOString()});changed=true;done++;
+      }
+      note=done===1?'Image added.':done+' images added.';bad=false;
+    }catch(err){note=errText(err);bad=true}
+    busy=false;if(d.open)draw();
+  }
+  async function remove(id){
+    if(busy||!confirm('Remove this image? This cannot be undone.'))return;busy=true;
+    try{if(!demo){var r=await C.rpc('remove_shift_image',{p_image_id:id});if(r.error)throw r.error;changed=true}
+      S.images=S.images.filter(function(i){return i.id!==id});note='Image removed.';bad=false;
+    }catch(err){note=errText(err);bad=true}
+    busy=false;if(d.open)draw();
+  }
+  if(canAdd)d.onpaste=function(e){var f=Array.prototype.slice.call(e.clipboardData&&e.clipboardData.files||[]).filter(function(x){return /^image\//.test(x.type)});if(f.length){e.preventDefault();add(f)}};
+  draw();
 }
 
 /* ---------- CSV ---------- */
@@ -514,6 +600,7 @@ function bindCommon(){
       var te=b.getAttribute('data-toggle-emp');if(te){var emp=S.employees.filter(function(x){return x.id===te})[0];if(demo)return flash('Preview mode: changes are not saved.');
         var tr=await C.from('team_employees').update({active:!emp.active}).eq('id',emp.id);if(tr.error)throw tr.error;await reload();flash(emp.active?'Employee deactivated.':'Employee reactivated.');return}
       var es=b.getAttribute('data-edit-shift');if(es)return shiftDialog(S.shifts.filter(function(x){return x.id===es})[0]);
+      var im=b.getAttribute('data-images');if(im)return imagesDialog((S.view==='employee'||demo==='employee'?S.empShifts:S.shifts).filter(function(x){return x.id===im})[0]);
       var rg=b.getAttribute('data-range');if(rg){if(rg!=='custom')setRange(rg);else S.range='custom';
         if(demo){S.shifts=(S.allShifts||[]).filter(function(s){var d=new Date(s.clock_in);return d>=S.from&&d<addDays(S.to,1)});return render()}
         return reload()}

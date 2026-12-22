@@ -420,9 +420,38 @@ async function sharedLinkPage(env, url) {
   return new Response((html.slice(0, i) + HIDE_VALUES + html.slice(i)).replace('share.js"', 'share.js?v=1.4.24"'), { status: 200, headers });
 }
 
+// ---------------------------------------------------------------------------
+// Shift screenshots (v1.5.0): runs on a cron trigger. Expires images after 90 days, then erases every
+// removed file through the Storage API. Access to a removed image ends at once; this only frees the file.
+// ---------------------------------------------------------------------------
+async function cleanShiftImages(env) {
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) return { skipped: true };
+  const h = sbHeaders(env), base = sbUrl(env);
+  const call = async (method, path, body) => {
+    const r = await fetch(base + path, { method, headers: h, body: body && JSON.stringify(body) });
+    if (!r.ok) throw new Error('shift_images ' + method + ' ' + path.split('?')[0] + ' ' + r.status);
+    return r;
+  };
+  await call('DELETE', '/rest/v1/team_shift_attachments?expires_at=lt.' + encodeURIComponent(new Date().toISOString()));
+  let erased = 0;
+  // 15 batches of 50 stays under the 50-subrequest limit of the Workers Free plan.
+  for (let i = 0; i < 15; i++) {
+    const rows = await (await call('GET', '/rest/v1/team_shift_image_deletions?select=path&order=queued_at&limit=50')).json();
+    if (!rows.length) break;
+    const paths = rows.map(r => r.path);
+    await call('DELETE', '/storage/v1/object/shift-proof', { prefixes: paths });
+    await call('DELETE', '/rest/v1/team_shift_image_deletions?path=in.(' + encodeURIComponent(paths.map(p => '"' + p + '"').join(',')) + ')');
+    erased += paths.length;
+  }
+  return { erased };
+}
+
 const NF = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found | TimePuncher</title><meta name="robots" content="noindex"><link rel="stylesheet" href="/style.css"></head><body><main class="shell" style="padding:64px 0"><h1>Page not found</h1><p><a href="/">Back to TimePuncher</a></p></main></body></html>';
 const REDIRECTS = { '/privacy': '/privacy.html', '/privacy/': '/privacy.html', '/terms': '/terms.html', '/terms/': '/terms.html' };
 export default {
+  async scheduled(event, env) {
+    await cleanShiftImages(env);
+  },
   async fetch(req, env) {
     const url = new URL(req.url);
     if (url.hostname === 'www.time-puncher.com') {
