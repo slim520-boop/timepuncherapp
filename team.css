@@ -185,3 +185,9 @@
 .team-images .link-btn{padding-left:0}
 .team-shift-btns{white-space:nowrap}
 .team-shift-btns button+button{margin-left:8px}
+/* Phones: keep each shift's buttons in view while the rest of the row scrolls sideways */
+@media(max-width:760px){
+.team-table .is-pinned{position:sticky;right:0;z-index:1;background:var(--panel);box-shadow:-10px 0 10px -8px #000;padding-right:0}
+.team-table td.is-pinned button{display:block;width:100%}
+.team-table td.is-pinned button+button{margin:6px 0 0}
+}
