@@ -398,6 +398,28 @@ async function accountDelete(req, env) {
   return json({ ok: true }, 200);
 }
 
+// ---------------------------------------------------------------------------
+// Shared calculator links (v1.4.24) carry the entered values, e.g. /tools/overtime-pay/?h=46&r=20.
+// Take them out of the address before the analytics tag loads; share.js reads them from window.__tpq.
+// Campaign parameters such as utm_source are kept.
+// ---------------------------------------------------------------------------
+const TOOL_PAGE_RE = /^\/tools\/[^/]+\/(index\.html)?$/;
+const TAG_OPEN = '<script>(function(w,d,s,l,i)';
+const HIDE_VALUES = "<script>(function(){var q=new URLSearchParams(location.search),k=new URLSearchParams(),n=0;q.forEach(function(v,p){if(/^(utm_|gclid|gbraid|wbraid|dclid|fbclid|msclkid|srsltid|_gl)/.test(p))k.append(p,v);else n++});if(!n)return;window.__tpq=location.search;k=k.toString();history.replaceState(history.state,'',location.pathname+(k?'?'+k:'')+location.hash)})()</script>";
+async function sharedLinkPage(env, url) {
+  // Fetched without the visitor's cache headers, so an older cached copy is never reused.
+  const r = await env.ASSETS.fetch(new Request(new URL(url.pathname.replace(/(index\.html)?$/, 'index.html'), url)));
+  if (r.status !== 200) return null;
+  const html = await r.text();
+  const i = html.indexOf(TAG_OPEN);
+  if (i < 0) return null;
+  const headers = new Headers(r.headers);
+  for (const h of ['etag', 'last-modified', 'content-length', 'content-encoding']) headers.delete(h);
+  headers.set('content-type', MIME.html);
+  // The version on share.js skips copies cached by an older service worker, which cannot read __tpq.
+  return new Response((html.slice(0, i) + HIDE_VALUES + html.slice(i)).replace('share.js"', 'share.js?v=1.4.24"'), { status: 200, headers });
+}
+
 const NF = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found | TimePuncher</title><meta name="robots" content="noindex"><link rel="stylesheet" href="/style.css"></head><body><main class="shell" style="padding:64px 0"><h1>Page not found</h1><p><a href="/">Back to TimePuncher</a></p></main></body></html>';
 const REDIRECTS = { '/privacy': '/privacy.html', '/privacy/': '/privacy.html', '/terms': '/terms.html', '/terms/': '/terms.html' };
 export default {
@@ -425,6 +447,10 @@ export default {
     }
     const p = url.pathname;
     if (REDIRECTS[p]) return Response.redirect(new URL(REDIRECTS[p] + url.search, url).toString(), 301);
+    if (url.search && req.method === 'GET' && TOOL_PAGE_RE.test(p)) {
+      const r = await sharedLinkPage(env, url);
+      if (r) return r;
+    }
     if (p.endsWith('/')) {
       const assetPath = p + 'index.html';
       const r = await env.ASSETS.fetch(new Request(new URL(assetPath + url.search, url), req));

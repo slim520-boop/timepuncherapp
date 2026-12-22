@@ -112,7 +112,8 @@
 
   function prefill(form, id) {
     if (!form || !isToolPage(id)) return;
-    const params = new URLSearchParams(location.search);
+    // The page removes shared values from the address before analytics loads and keeps them here.
+    const params = new URLSearchParams(window.__tpq || location.search);
     specsFor(form, id).forEach(function (spec) {
       if (!params.has(spec.param)) return;
       const el = form.querySelector(spec.selector);
@@ -318,6 +319,8 @@
 
     function inputs() { return readInputs(form, specs); }
 
+    // Entered values only ever go into the link that is shared, never into this page's own address:
+    // the address is recorded by analytics.
     function shareUrl() {
       const onPage = isToolPage(id);
       const url = onPage
@@ -325,15 +328,6 @@
         : new URL((document.body.dataset.root || './') + 'tools/' + id + '/', location.href);
       inputs().forEach(function (input) { url.searchParams.set(input.param, input.value); });
       return url;
-    }
-
-    function syncUrl() {
-      if (!isToolPage(id)) return;
-      const url = shareUrl();
-      const next = url.pathname + url.search + url.hash;
-      const current = location.pathname + location.search + location.hash;
-      if (next === current) return;
-      try { history.replaceState(history.state, '', next); } catch (err) { /* keep the page usable */ }
     }
 
     function fill() {
@@ -366,7 +360,6 @@
     function update() { copyBtn.disabled = !readResult(root); }
 
     shareBtn.addEventListener('click', async function () {
-      syncUrl();
       const url = shareUrl().toString();
       const result = readResult(root);
       if (typeof navigator.share === 'function') {
@@ -427,10 +420,6 @@
       fill();
       window.print();
     });
-
-    form.addEventListener('input', syncUrl);
-    form.addEventListener('change', syncUrl);
-    form.addEventListener('reset', function () { setTimeout(syncUrl, 0); });
 
     const state = { fill: fill, destroy: function () { if (active === state) active = null; } };
     active = state;
