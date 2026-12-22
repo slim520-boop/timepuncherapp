@@ -4,12 +4,15 @@ var app=document.getElementById('team-app');
 if(!app)return;
 var EMP_COLS='id,team_id,user_id,display_name,hourly_rate,pin_set,active,created_at';
 var SHIFT_COLS='id,team_id,employee_id,clock_in,clock_out,break_started_at,break_minutes,approved,note,source,created_at';
-var TEAM_COLS='id,owner_id,name,plan,max_employees,overtime_threshold_hours,overtime_multiplier,kiosk_token,invite_code,created_at';
+var TEAM_COLS='id,owner_id,name,plan,max_employees,overtime_threshold_hours,overtime_multiplier,kiosk_token,invite_code,created_at,stripe_customer_id,stripe_subscription_id,subscription_status,current_period_end';
 var KIOSK_BASE='https://time-puncher.com/team/kiosk/?t=';
 var A=null,C=null,user=null;
 var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
 var tick=null,refreshTimer=null;
 var demo=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?new URLSearchParams(location.search).get('demo'):null;
+var PLAN_NOTE='Free up to 5 active employees · Team Pro $9/mo up to 25 · Team Unlimited $15/mo unlimited';
+var billingNotice=null;
+(function(){try{var u=new URL(location.href),b=u.searchParams.get('billing');if(b==='success'||b==='cancel'){billingNotice=b;u.searchParams.delete('billing');history.replaceState(null,'',u.pathname+(u.searchParams.toString()?'?'+u.searchParams.toString():'')+u.hash)}}catch(e){}})();
 
 function $(s,el){return (el||document).querySelector(s)}
 function $$(s,el){return Array.prototype.slice.call((el||document).querySelectorAll(s))}
@@ -27,7 +30,8 @@ function toLocalInput(t){if(!t)return '';var d=new Date(t);return ymd(d)+'T'+pad
 function fromLocalInput(v){if(!v)return null;var d=new Date(v);return isNaN(d)?null:d.toISOString()}
 function elapsed(from,minusMs){var s=Math.max(0,Math.floor((Date.now()-new Date(from).getTime()-(minusMs||0))/1000));return Math.floor(s/3600)+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60)}
 function errText(e){var m=(e&&e.message)||String(e||'Something went wrong');
-  if(/FREE_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Free teams are limited to 5 active employees. Pro for larger teams is coming soon.';
+  if(/PRO_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Team Pro supports up to 25 active employees. Upgrade to Team Unlimited ($15/mo) for unlimited employees.';
+  if(/FREE_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Free teams are limited to 5 active employees. Upgrade to add more: Team Pro is $9/mo for up to 25 employees, or Team Unlimited is $15/mo for unlimited employees. Use the Upgrade button at the top of your dashboard.';
   var i=m.indexOf(': ');if(/^[A-Z_]+: /.test(m)&&i>0)m=m.slice(i+2);
   if(/Failed to fetch|NetworkError/i.test(m))return 'You appear to be offline. Try again when you are connected.';
   return m.charAt(0).toUpperCase()+m.slice(1)}
@@ -155,7 +159,7 @@ function authCard(){
   }
   return '<div class="team-landing"><div class="acct-card team-auth-card">'+tabs+body+'<p class="acct-msg'+(S.authBad?' error':'')+'" role="status" aria-live="polite">'+esc(S.authMsg)+'</p></div>'+
     '<div class="team-feature-grid">'+feature('Shared PIN kiosk','Put the kiosk link on a tablet. Employees tap their name and enter a 4-digit PIN.')+feature('Phone logins','Employees can also link their own TimePuncher login with the invite code and PIN.')+feature('Live who\'s clocked in','See who is working or on break right now, with running timers.')+feature('Payroll CSV export','Approve shifts and export regular hours, overtime and estimated gross pay.')+'</div></div>'+
-    '<p class="form-note team-plan-note">Free up to 5 active employees · Pro plan for larger teams coming soon</p>';
+    '<p class="form-note team-plan-note">'+PLAN_NOTE+'</p>';
 }
 function feature(t,d){return '<div class="team-feature"><h3>'+esc(t)+'</h3><p>'+esc(d)+'</p></div>'}
 
@@ -172,7 +176,7 @@ function setupView(){
     '<div class="team-form-row"><label class="field"><span>Weekly overtime after (hours)</span><input name="thr" type="number" min="1" max="168" step="0.5" value="40"></label>'+
     '<label class="field"><span>Overtime multiplier</span><input name="mult" type="number" min="1" max="5" step="0.1" value="1.5"></label></div>'+
     '<div class="actions"><button class="primary" type="submit">Create team</button></div><p class="acct-msg" data-create-msg role="status"></p>'+
-    '<p class="form-note">Free up to 5 active employees · Pro plan for larger teams coming soon</p></form>'+
+    '<p class="form-note">'+PLAN_NOTE+'</p></form>'+
     joinForm(false)+'</div>'+msgHtml();
 }
 
@@ -192,11 +196,30 @@ function liveStrip(){
   }).join('')+'</div></section>';
 }
 
+function planOf(){var p=S.team&&S.team.plan;return p==='pro'||p==='unlimited'?p:'free'}
+function hasBilling(){return !!(S.team&&S.team.stripe_customer_id)}
+function billingBannerHtml(){
+  var h='';
+  if(billingNotice==='success')h+='<div class="team-billing-banner is-success" role="status"><strong>Thanks! Your subscription is being activated.</strong> Your new plan appears here within a minute. If it does not, reload the page.</div>';
+  else if(billingNotice==='cancel')h+='<div class="team-billing-banner is-cancel" role="status">Checkout was canceled. Your plan has not changed.</div>';
+  if(S.team&&S.team.subscription_status==='past_due')h+='<div class="team-billing-banner is-warn" role="alert"><div><strong>Payment past due.</strong> Your last subscription payment failed. Update your payment method to keep your plan.</div><button class="secondary" type="button" data-act="billing-portal">Update payment method</button></div>';
+  return h;
+}
 function planBar(){
-  var active=S.employees.filter(function(e){return e.active}).length,max=S.team.max_employees||5;
-  var label=S.team.plan==='pro'?'Pro plan · '+active+' active employees':'Free plan · '+active+' / '+max+' active employees';
-  return '<div class="team-planbar"><div><strong>'+esc(S.team.name)+'</strong><span class="team-plan-label">'+esc(label)+'</span><span class="form-note">Free up to 5 active employees · Pro plan for larger teams coming soon</span></div>'+
-    '<div class="actions"><button class="secondary" type="button" data-act="pro">Upgrade to Pro</button><button class="secondary" type="button" data-act="signout">Sign out</button></div></div>';
+  var active=S.employees.filter(function(e){return e.active}).length,plan=planOf(),label,btns='';
+  if(plan==='unlimited'){
+    label='Team Unlimited ($15/mo) · '+active+' active employee'+(active===1?'':'s');
+    btns='<button class="secondary" type="button" data-act="billing-portal">Manage billing</button>';
+  }else if(plan==='pro'){
+    label='Team Pro ($9/mo) · '+active+' / 25 active employees';
+    btns='<button class="secondary" type="button" data-act="pro">Upgrade to Unlimited</button><button class="secondary" type="button" data-act="billing-portal">Manage billing</button>';
+  }else{
+    label='Free plan · '+active+' / 5 active employees';
+    btns='<button class="primary" type="button" data-act="pro">Upgrade</button>'+(hasBilling()?'<button class="secondary" type="button" data-act="billing-portal">Manage billing</button>':'');
+  }
+  if(S.team.subscription_status==='past_due')label+=' · Payment past due';
+  return billingBannerHtml()+'<div class="team-planbar"><div><strong>'+esc(S.team.name)+'</strong><span class="team-plan-label">'+esc(label)+'</span><span class="form-note">'+PLAN_NOTE+'</span></div>'+
+    '<div class="actions">'+btns+'<button class="secondary" type="button" data-act="signout">Sign out</button></div></div>';
 }
 
 function roster(){
@@ -268,11 +291,23 @@ function pinSecurityPanel(){
     '<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Time</th><th>Employee</th><th>Source</th><th>Details</th></tr></thead><tbody>'+(rows||'<tr><td colspan="4">No recent failed PIN attempts.</td></tr>')+'</tbody></table></div></section>';
 }
 
+function priceBtn(tier){
+  var plan=planOf(),name=tier==='unlimited'?'Unlimited':'Pro',price=tier==='unlimited'?'$15/mo':'$9/mo';
+  var subbed=hasBilling()&&['active','trialing','past_due'].indexOf(S.team.subscription_status)>=0;
+  if(plan===tier)return '<button class="secondary" type="button" disabled>Current plan</button>';
+  if(plan!=='free'||subbed)return '<button class="secondary" type="button" data-act="billing-portal">'+(tier==='unlimited'?'Switch to Unlimited':'Switch to Pro')+' in billing</button>';
+  return '<button class="primary" type="button" data-tier="'+tier+'">Choose '+name+' ('+price+')</button>';
+}
 function managerView(){
   return (demo?'<p class="team-demo-banner">Preview with sample data (local only)</p>':'')+planBar()+msgHtml()+liveStrip()+roster()+pinSecurityPanel()+shiftsPanel()+
-    '<dialog class="tp-dialog" id="team-dialog"></dialog><dialog class="tp-dialog" id="pro-dialog"><h2>Pro plan for larger teams</h2><p>Pro will unlock teams with more than 5 active employees. It is coming soon, and there is no payment today.</p><p>Free up to 5 active employees · Pro plan for larger teams coming soon.</p>'+
-    '<form class="newsletter-form team-pro-form" name="newsletter" method="POST" action="/thanks/" data-netlify="true" netlify-honeypot="bot-field"><input type="hidden" name="form-name" value="newsletter"><p class="hp" hidden><label>Leave this empty: <input name="bot-field" tabindex="-1" autocomplete="off"></label></p><label class="field"><span>Email me when Pro is available</span><input type="email" name="email" required maxlength="200" placeholder="you@example.com" autocomplete="email"></label><button class="primary" type="submit">Notify me</button><p class="newsletter-msg" role="status" aria-live="polite"></p></form>'+
-    '<div class="actions"><button class="secondary" type="button" data-act="close-pro">Close</button></div></dialog>';
+    '<dialog class="tp-dialog" id="team-dialog"></dialog><dialog class="tp-dialog team-pricing-dialog" id="pro-dialog" aria-labelledby="pro-dialog-title"><div class="team-pricing-head"><h2 id="pro-dialog-title">Choose your team plan</h2><button class="secondary small" type="button" data-act="close-pro" aria-label="Close pricing">Close</button></div>'+
+    '<p class="form-note">Flat monthly price per team. Billed securely through Stripe. Cancel anytime.</p>'+
+    '<div class="team-pricing-grid">'+
+    '<div class="team-price-card'+(planOf()==='pro'?' is-current':'')+'"><h3>Team Pro</h3><p class="team-price"><strong>$9</strong><span>/month</span></p><ul><li>Up to 25 active employees</li><li>PIN kiosk + phone clock-in</li><li>Shift approvals</li><li>Payroll CSV export</li><li>Cancel anytime</li></ul>'+priceBtn('pro')+'</div>'+
+    '<div class="team-price-card is-featured'+(planOf()==='unlimited'?' is-current':'')+'"><h3>Team Unlimited</h3><p class="team-price"><strong>$15</strong><span>/month</span></p><ul><li>Unlimited active employees</li><li>Everything in Pro</li><li>Cancel anytime</li></ul>'+priceBtn('unlimited')+'</div>'+
+    '</div><p class="acct-msg team-billing-msg" id="pro-dialog-msg" role="status" aria-live="polite"></p>'+
+    (hasBilling()&&planOf()!=='free'?'<p class="form-note">Already subscribed? Use <button class="link-btn" type="button" data-act="billing-portal">Manage billing</button> to switch plans, update your card or cancel.</p>':'')+
+    '</dialog>';
 }
 
 function employeeView(){
@@ -390,6 +425,27 @@ function exportCsv(){
 }
 async function copyText(t){try{await navigator.clipboard.writeText(t);flash('Copied.')}catch(e){flash('Copy failed. Select the text and copy it manually.',true)}}
 
+/* ---------- billing (Stripe Checkout + Billing Portal via the TimePuncher Worker) ---------- */
+function dialogMsg(t,bad){var m=$('#pro-dialog-msg');if(m){m.textContent=t||'';m.classList.toggle('error',!!bad)}}
+async function openBilling(btn,kind,tier){
+  if(demo){var pd=$('#pro-dialog');if(pd&&!pd.open)pd.showModal();dialogMsg('Preview mode: on the live site this opens secure Stripe '+(kind==='portal'?'billing management':'checkout')+'. Nothing is charged here.');return}
+  if(!S.team||!C)return;
+  var label=btn.textContent;btn.disabled=true;btn.textContent=kind==='portal'?'Opening billing…':'Opening checkout…';
+  try{
+    var gs=await C.auth.getSession(),tok=gs&&gs.data&&gs.data.session&&gs.data.session.access_token;
+    if(!tok)throw new Error('Please sign in again to manage billing.');
+    var body=kind==='portal'?{team_id:S.team.id}:{team_id:S.team.id,tier:tier};
+    var res=await fetch('/api/billing/'+kind,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:JSON.stringify(body)});
+    var data=null;try{data=await res.json()}catch(e){}
+    if(!res.ok||!data||!data.url)throw new Error((data&&data.error)||'Billing is unavailable right now. Try again later.');
+    location.assign(data.url);
+  }catch(err){
+    btn.disabled=false;btn.textContent=label;
+    var msg=/Failed to fetch|NetworkError/i.test(err.message||'')?'You appear to be offline. Try again when you are connected.':err.message;
+    var d=$('#pro-dialog');if(d&&d.open)dialogMsg(msg,true);else flash(msg,true);
+  }
+}
+
 /* ---------- events ---------- */
 function bindCommon(){
   $$('[data-tab]',app).forEach(function(b){b.onclick=function(){S.signedTab=b.getAttribute('data-tab');S.authMsg='';render()}});
@@ -428,9 +484,11 @@ function bindCommon(){
     var b=ev.target.closest('button');if(!b||b.type==='submit')return;
     var act=b.getAttribute('data-act');
     try{
+      var tierPick=b.getAttribute('data-tier');if(tierPick){return openBilling(b,'checkout',tierPick)}
       if(act==='signout'){if(demo)return;await A.signOut();return}
       if(act==='pro'){var pd=$('#pro-dialog');if(pd)pd.showModal();return}
       if(act==='close-pro'){$('#pro-dialog').close();return}
+      if(act==='billing-portal'){return openBilling(b,'portal')}
       if(act==='add-emp')return empDialog(null);
       if(act==='add-shift')return shiftDialog(null);
       if(act==='csv')return exportCsv();

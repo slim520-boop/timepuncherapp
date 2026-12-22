@@ -131,3 +131,38 @@
 .team-sec-alert p,.team-sec-locked-item p{margin:4px 0 0;font-size:13px;color:var(--muted)}
 .team-sec-locked-list{display:grid;gap:8px;margin-bottom:12px}
 .team-sec-locked-item{margin-bottom:0;background:var(--panel2);border-color:#6b2136}
+
+/* v1.4.19 paid team plans */
+.team-billing-banner{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-size:15px}
+.team-billing-banner.is-success{border-color:#1f6b47;background:#0f2a1d;color:#b7f5d3}
+.team-billing-banner.is-cancel{border-color:#4a4a4a;background:#1a1a1a;color:var(--muted)}
+.team-billing-banner.is-warn{border-color:#7a5d1c;background:#2a220e;color:#f8cf6e}
+.team-billing-banner .secondary{margin:0}
+.tp-dialog.team-pricing-dialog{width:min(720px,calc(100% - 24px));overflow:auto}
+.team-pricing-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.team-pricing-dialog .team-pricing-head h2{margin:0;font-size:28px}
+.team-pricing-dialog>p{margin:8px 0 0}
+.team-pricing-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}
+.team-price-card{display:flex;flex-direction:column;gap:10px;background:var(--panel2);border:1px solid var(--line);border-top:2px solid #4a2a73;border-radius:12px;padding:18px}
+.team-price-card.is-featured{border-color:#4a2a73;border-top-color:var(--purple);background:linear-gradient(160deg,#1d1229,#141414)}
+.team-price-card.is-current{outline:2px solid #1f6b47;outline-offset:-1px}
+.team-price-card h3{margin:0;font-size:20px;font-family:var(--heading)}
+.team-price{margin:0;display:flex;align-items:baseline;gap:4px}
+.team-price strong{font-size:36px;color:var(--purple-hi);line-height:1}
+.team-price span{color:var(--muted);font-size:14px}
+.team-price-card ul{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:14px;flex:1}
+.team-price-card li{padding-left:22px;position:relative}
+.team-price-card li:before{content:"✓";position:absolute;left:0;color:#6ee7a8;font-weight:700}
+.team-price-card button{width:100%;margin-top:4px}
+.team-billing-msg{margin:12px 0 0;min-height:0}
+.team-billing-msg:empty{display:none}
+.team-pricing-section{margin-top:28px}
+.team-pricing-section h2{margin-bottom:6px}
+.team-pricing-section .team-pricing-grid{grid-template-columns:repeat(3,1fr)}
+.team-pricing-section .team-price-card .team-price-cta{display:inline-flex;align-items:center;justify-content:center;min-height:43px;border-radius:8px;border:1px solid #9333ea;font-weight:700;text-decoration:none;margin-top:4px}
+.team-pricing-section .team-price-card .team-price-cta.secondary{border-color:#4a4a4a}
+@media(max-width:760px){.team-pricing-grid,.team-pricing-section .team-pricing-grid{grid-template-columns:1fr}.team-pricing-dialog .team-pricing-head h2{font-size:24px}}
+.team-pricing-section .team-price-card a.team-price-cta.primary,.team-pricing-section .team-price-card a.team-price-cta.primary:hover{color:#fff;background:#9333ea}
+.team-pricing-section .team-price-card a.team-price-cta.primary:hover{background:#7e22ce}
+.team-pricing-section .team-price-card a.team-price-cta.secondary{color:#d4d4d4}
+.team-pricing-section .team-price-card a.team-price-cta{padding:10px 12px;text-align:center}
