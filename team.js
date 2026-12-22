@@ -8,10 +8,10 @@ var TEAM_COLS='id,owner_id,name,plan,max_employees,overtime_threshold_hours,over
 var IMG_COLS='id,shift_id,uploaded_by,path,created_at,expires_at',IMG_MAX=5,IMG_BUCKET='shift-proof';
 var KIOSK_BASE='https://time-puncher.com/team/kiosk/?t=';
 var A=null,C=null,user=null;
-var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,images:[],imagesReady:false,range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
+var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,images:[],imagesReady:false,history:[],historyAt:0,historyFrom:null,range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
 var tick=null,refreshTimer=null;
 var demo=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?new URLSearchParams(location.search).get('demo'):null;
-var PLAN_NOTE='Free up to 5 active employees · Team Pro $9/mo up to 25 · Team Unlimited $15/mo unlimited';
+var PLAN_NOTE='Free up to 5 active employees · Team Pro $9/mo up to 25 · Team Unlimited $15/mo unlimited · Team AI $24/mo with the AI assistant';
 var billingNotice=null;
 (function(){try{var u=new URL(location.href),b=u.searchParams.get('billing');if(b==='success'||b==='cancel'){billingNotice=b;u.searchParams.delete('billing');history.replaceState(null,'',u.pathname+(u.searchParams.toString()?'?'+u.searchParams.toString():'')+u.hash)}}catch(e){}})();
 
@@ -95,7 +95,13 @@ function demoData(kind){
     if(ymd(now)===ymd(startOfWeek(now))||true){shifts=shifts.filter(function(s){return !(s.employee_id==='e1'||s.employee_id==='e3')||ymd(new Date(s.clock_in))!==ymd(now)})}
   }
   var pinSecurity={team_locked:false,team_locked_until:null,team_requires_manager_unlock:false,team_lockouts_today:0,locked_employees:[{employee_id:'e5',display_name:'Chris Walker',locked_until:new Date(now.getTime()+12*60000).toISOString(),requires_manager_unlock:false,lockouts_today:1}],recent_attempts:[{id:3,employee_id:'e5',employee_name:'Chris Walker',source:'kiosk',reason:'wrong_pin',created_at:new Date(now.getTime()-3*60000).toISOString()},{id:2,employee_id:'e5',employee_name:'Chris Walker',source:'kiosk',reason:'wrong_pin',created_at:new Date(now.getTime()-4*60000).toISOString()},{id:1,employee_id:'e2',employee_name:'Jordan Lee',source:'invite',reason:'wrong_pin',created_at:new Date(now.getTime()-22*60000).toISOString()}]};
-  return {team:team,employees:emps,shifts:shifts.concat(open),open:open,pinSecurity:pinSecurity,kind:kind};
+  var history=[];
+  for(var w=1;w<=4;w++)for(var wd=0;wd<5;wd++)emps.forEach(function(e,i){
+    if((wd+i)%5===4||(w===1&&wd===3&&i===3))return;
+    var hin=at(wd-7*w,7+i%3,i*5),len=w===1&&wd===2&&i===4?17.4:w===1&&wd===1&&i===1?0.05:8.5+(i===2?1.5:0);
+    history.push({id:'h'+w+wd+i,team_id:'demo-team',employee_id:e.id,clock_in:hin.toISOString(),clock_out:new Date(hin.getTime()+len*3600000).toISOString(),break_started_at:null,break_minutes:len>1?30:0,approved:w>1,note:null,source:'kiosk',created_at:hin.toISOString()});
+  });
+  return {history:history,team:team,employees:emps,shifts:shifts.concat(open),open:open,pinSecurity:pinSecurity,kind:kind};
 }
 
 /* ---------- data ---------- */
@@ -116,6 +122,19 @@ async function loadManager(){
   S.employees=rs[0].data||[];S.shifts=rs[1].data||[];S.open=rs[2].data||[];
   S.pinSecurity=(rs[3]&&!rs[3].error&&rs[3].data)?rs[3].data:null;
   setImages(rs[4]);
+  await loadHistory();
+}
+// The last five weeks, for missed-punch alerts and the assistant. Reloaded after a change, or every 15 minutes.
+async function loadHistory(){
+  if(S.historyAt&&Date.now()-S.historyAt<900000)return;
+  var from=addDays(startOfWeek(new Date()),-28),out=[];
+  try{
+    for(var i=0;i<10;i++){
+      var r=await C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).gte('clock_in',from.toISOString()).order('clock_in',{ascending:false}).order('id').range(i*1000,i*1000+999);
+      if(r.error)throw r.error;out=out.concat(r.data||[]);if((r.data||[]).length<1000)break;
+    }
+    S.history=out;S.historyFrom=from;S.historyAt=Date.now();
+  }catch(e){}
 }
 // Images are an extra: if they cannot load, the rest of the dashboard still works.
 function setImages(r){S.imagesReady=!!(r&&!r.error);S.images=S.imagesReady&&r.data||[]}
@@ -136,7 +155,7 @@ async function loadMemberships(){
 }
 async function reload(keepMsg){
   if(demo)return render();
-  if(!keepMsg){S.msg=''}
+  if(!keepMsg){S.msg='';S.historyAt=0}
   try{
     if(S.view==='employee')await loadMemberships();
     else{
@@ -204,7 +223,8 @@ function liveStrip(){
   }).join('')+'</div></section>';
 }
 
-function planOf(){var p=S.team&&S.team.plan;return p==='pro'||p==='unlimited'?p:'free'}
+var PLANS={pro:{name:'Team Pro',price:'$9'},unlimited:{name:'Team Unlimited',price:'$15'},ai:{name:'Team AI',price:'$24'}};
+function planOf(){var p=S.team&&S.team.plan;return PLANS[p]?p:'free'}
 function hasBilling(){return !!(S.team&&S.team.stripe_customer_id)}
 function billingBannerHtml(){
   var h='';
@@ -215,16 +235,14 @@ function billingBannerHtml(){
 }
 function planBar(){
   var active=S.employees.filter(function(e){return e.active}).length,plan=planOf(),label,btns='';
-  if(plan==='unlimited'){
-    label='Team Unlimited ($15/mo) · '+active+' active employee'+(active===1?'':'s');
-    btns='<button class="secondary" type="button" data-act="billing-portal">Manage billing</button>';
-  }else if(plan==='pro'){
-    label='Team Pro ($9/mo) · '+active+' / 25 active employees';
-    btns='<button class="secondary" type="button" data-act="pro">Upgrade to Unlimited</button><button class="secondary" type="button" data-act="billing-portal">Manage billing</button>';
-  }else{
+  if(plan==='free'){
     label='Free plan · '+active+' / 5 active employees';
-    btns='<button class="primary" type="button" data-act="pro">Upgrade</button>'+(hasBilling()?'<button class="secondary" type="button" data-act="billing-portal">Manage billing</button>':'');
+    btns='<button class="primary" type="button" data-act="pro">Upgrade</button>';
+  }else{
+    label=PLANS[plan].name+' ('+PLANS[plan].price+'/mo) · '+active+(plan==='pro'?' / 25 active employees':' active employee'+(active===1?'':'s'));
+    if(plan!=='ai')btns='<button class="secondary" type="button" data-act="pro">Upgrade</button>';
   }
+  if(hasBilling())btns+='<button class="secondary" type="button" data-act="billing-portal">Manage billing</button>';
   if(S.team.subscription_status==='past_due')label+=' · Payment past due';
   return billingBannerHtml()+'<div class="team-planbar"><div><strong>'+esc(S.team.name)+'</strong><span class="team-plan-label">'+esc(label)+'</span><span class="form-note">'+PLAN_NOTE+'</span></div>'+
     '<div class="actions">'+btns+'<button class="secondary" type="button" data-act="signout">Sign out</button></div></div>';
@@ -306,19 +324,23 @@ function pinSecurityPanel(){
 }
 
 function priceBtn(tier){
-  var plan=planOf(),name=tier==='unlimited'?'Unlimited':'Pro',price=tier==='unlimited'?'$15/mo':'$9/mo';
+  var plan=planOf(),p=PLANS[tier];
   var subbed=hasBilling()&&['active','trialing','past_due'].indexOf(S.team.subscription_status)>=0;
   if(plan===tier)return '<button class="secondary" type="button" disabled>Current plan</button>';
-  if(plan!=='free'||subbed)return '<button class="secondary" type="button" data-act="billing-portal">'+(tier==='unlimited'?'Switch to Unlimited':'Switch to Pro')+' in billing</button>';
-  return '<button class="primary" type="button" data-tier="'+tier+'">Choose '+name+' ('+price+')</button>';
+  if(subbed)return '<button class="secondary" type="button" data-act="billing-portal">Switch to '+p.name+' in billing</button>';
+  return '<button class="primary" type="button" data-tier="'+tier+'">Choose '+p.name+' ('+p.price+'/mo)</button>';
+}
+function priceCard(tier,items,featured){
+  return '<div class="team-price-card'+(featured?' is-featured':'')+(planOf()===tier?' is-current':'')+'"><h3>'+PLANS[tier].name+'</h3><p class="team-price"><strong>'+PLANS[tier].price+'</strong><span>/month</span></p><ul>'+items.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ul>'+priceBtn(tier)+'</div>';
 }
 function managerView(){
-  return (demo?'<p class="team-demo-banner">Preview with sample data (local only)</p>':'')+planBar()+msgHtml()+liveStrip()+roster()+pinSecurityPanel()+shiftsPanel()+
+  return (demo?'<p class="team-demo-banner">Preview with sample data (local only)</p>':'')+planBar()+msgHtml()+alertsPanel()+liveStrip()+'<div data-ai-slot></div>'+roster()+pinSecurityPanel()+shiftsPanel()+
     '<dialog class="tp-dialog" id="team-dialog"></dialog><dialog class="tp-dialog team-pricing-dialog" id="pro-dialog" aria-labelledby="pro-dialog-title"><div class="team-pricing-head"><h2 id="pro-dialog-title">Choose your team plan</h2><button class="secondary small" type="button" data-act="close-pro" aria-label="Close pricing">Close</button></div>'+
     '<p class="form-note">Flat monthly price per team. Billed securely through Stripe. Cancel anytime.</p>'+
     '<div class="team-pricing-grid">'+
-    '<div class="team-price-card'+(planOf()==='pro'?' is-current':'')+'"><h3>Team Pro</h3><p class="team-price"><strong>$9</strong><span>/month</span></p><ul><li>Up to 25 active employees</li><li>PIN kiosk + phone clock-in</li><li>Screenshots and photos on shifts</li><li>Shift approvals</li><li>Payroll CSV export</li><li>Cancel anytime</li></ul>'+priceBtn('pro')+'</div>'+
-    '<div class="team-price-card is-featured'+(planOf()==='unlimited'?' is-current':'')+'"><h3>Team Unlimited</h3><p class="team-price"><strong>$15</strong><span>/month</span></p><ul><li>Unlimited active employees</li><li>Everything in Pro</li><li>Cancel anytime</li></ul>'+priceBtn('unlimited')+'</div>'+
+    priceCard('pro',['Up to 25 active employees','PIN kiosk + phone clock-in','Screenshots and photos on shifts','AI weekly summary','Shift approvals','Payroll CSV export','Cancel anytime'])+
+    priceCard('unlimited',['Unlimited active employees','Everything in Pro','Cancel anytime'])+
+    priceCard('ai',['Everything in Unlimited','Ask the AI assistant anything: payroll, your team or any other topic','300 questions a month','Cancel anytime'],true)+
     '</div><p class="acct-msg team-billing-msg" id="pro-dialog-msg" role="status" aria-live="polite"></p>'+
     (hasBilling()&&planOf()!=='free'?'<p class="form-note">Already subscribed? Use <button class="link-btn" type="button" data-act="billing-portal">Manage billing</button> to switch plans, update your card or cancel.</p>':'')+
     '</dialog>';
@@ -345,19 +367,19 @@ function render(){
   clearInterval(tick);
   if(demo==='signedout'){app.innerHTML=authCard();bindCommon();return}
   if(demo==='manager'||demo==='employee'){
-    if(!S.team){var d=demoData(demo);S.team=d.team;S.employees=d.employees;S.shifts=d.shifts.filter(function(s){return new Date(s.clock_in)>=S.from});S.allShifts=d.shifts;S.open=d.open;S.pinSecurity=d.pinSecurity;if(new URLSearchParams(location.search).get('plan'))S.team.plan=new URLSearchParams(location.search).get('plan');
+    if(!S.team){var d=demoData(demo);S.team=d.team;S.employees=d.employees;S.shifts=d.shifts.filter(function(s){return new Date(s.clock_in)>=S.from});S.allShifts=d.shifts;S.open=d.open;S.history=d.history.concat(d.shifts);S.historyFrom=addDays(startOfWeek(new Date()),-28);S.pinSecurity=d.pinSecurity;if(new URLSearchParams(location.search).get('plan'))S.team.plan=new URLSearchParams(location.search).get('plan');
       S.imagesReady=true;S.images=d.shifts.filter(function(s){return s.employee_id==='e2'&&s.clock_out}).slice(-1).map(function(s){return {id:'img1',shift_id:s.id,uploaded_by:'demo-emp',path:'demo',created_at:s.clock_out,expires_at:addDays(new Date(s.clock_out),90).toISOString()}});
       S.memberships=[{team_id:'demo-team',team_name:d.team.name,employee_id:'e2',display_name:'Jordan Lee',active:true,images_enabled:true}];
       S.empOpen={clock_in:new Date(Date.now()-2.4*3600000).toISOString(),break_started_at:null,break_minutes:0};
       S.empShifts=d.shifts.filter(function(s){return s.employee_id==='e2'&&s.clock_out}).sort(function(a,b){return new Date(b.clock_in)-new Date(a.clock_in)});
       S.empShifts.unshift({id:'eo',clock_in:S.empOpen.clock_in,clock_out:null,break_minutes:0,approved:false});
     }
-    app.innerHTML=demo==='manager'?managerView():employeeView();bindCommon();startTick();return;
+    app.innerHTML=demo==='manager'?managerView():employeeView();if(demo==='manager')mountAi();bindCommon();startTick();return;
   }
   if(!user){app.innerHTML=authCard();bindCommon();return}
   if(S.view==='employee'||(!S.team&&S.memberships.length&&!S.forceManagerSetup)){app.innerHTML=employeeView();bindCommon();startTick();return}
   if(!S.team){app.innerHTML=setupView();bindCommon();return}
-  app.innerHTML=managerView();bindCommon();startTick();
+  app.innerHTML=managerView();mountAi();bindCommon();startTick();
 }
 function startTick(){tick=setInterval(function(){$$('[data-elapsed]').forEach(function(el){el.textContent=elapsed(el.getAttribute('data-elapsed'),+el.getAttribute('data-break')||0)})},1000)}
 
@@ -395,11 +417,11 @@ function pinDialog(emp){
     d.close();await reload();flash('PIN saved for '+emp.display_name+'.');
   };
 }
-function shiftDialog(s){
-  var isNew=!s;
-  var empOpts=S.employees.filter(function(e){return e.active||(s&&e.id===s.employee_id)}).map(function(e){return '<option value="'+esc(e.id)+'"'+(s&&s.employee_id===e.id?' selected':'')+'>'+esc(e.display_name)+'</option>'}).join('');
+function shiftDialog(s,preset){
+  var isNew=!s;preset=preset||{};
+  var empOpts=S.employees.filter(function(e){return e.active||(s&&e.id===s.employee_id)}).map(function(e){return '<option value="'+esc(e.id)+'"'+((s?s.employee_id:preset.employee_id)===e.id?' selected':'')+'>'+esc(e.display_name)+'</option>'}).join('');
   var d=dialog('<h2>'+(isNew?'Add shift':'Edit shift')+'</h2><form id="shift-form"><label class="field"><span>Employee</span><select name="emp"'+(isNew?'':' disabled')+'>'+empOpts+'</select></label>'+
-    '<label class="field"><span>Clock in</span><input type="datetime-local" name="cin" required value="'+esc(s?toLocalInput(s.clock_in):'')+'"></label>'+
+    '<label class="field"><span>Clock in</span><input type="datetime-local" name="cin" required value="'+esc(s?toLocalInput(s.clock_in):preset.day?preset.day+'T09:00':'')+'"></label>'+
     '<label class="field"><span>Clock out</span><input type="datetime-local" name="cout" value="'+esc(s?toLocalInput(s.clock_out):'')+'"></label>'+
     '<label class="field"><span>Break (minutes)</span><input type="number" name="brk" min="0" step="1" value="'+esc(s?s.break_minutes||0:0)+'"></label>'+
     '<label class="field"><span>Note</span><input name="note" maxlength="500" value="'+esc(s&&s.note||'')+'"></label>'+
@@ -420,6 +442,190 @@ function shiftDialog(s){
     if(r.error){m.textContent=/duplicate|unique/i.test(r.error.message)?'That employee already has an open shift.':errText(r.error);m.classList.add('error');return}
     d.close();await reload();flash('Shift saved.');
   };
+}
+
+/* ---------- missed-punch alerts (rules, no AI) ---------- */
+var DISMISSED='tp-team-dismissed';
+function dismissed(){try{return JSON.parse(localStorage.getItem(DISMISSED))||[]}catch(e){return []}}
+function dismissAlert(k){try{localStorage.setItem(DISMISSED,JSON.stringify([k].concat(dismissed()).slice(0,300)))}catch(e){}}
+function span(h){return h<1?Math.max(1,Math.round(h*60))+' minute'+(Math.round(h*60)>1?'s':''):(Math.round(h*10)/10)+' hours'}
+function findAlerts(){
+  var now=Date.now(),H=3600000,out=[],since=now-14*24*H,byEmp={},days={},team={};
+  function add(key,e,text,shift,at,day){out.push({key:key,employee_id:e,text:text,shift:shift||null,at:at,day:day||null})}
+  S.open.forEach(function(s){
+    var h=(now-new Date(s.clock_in))/H,br=s.break_started_at?(now-new Date(s.break_started_at))/H:0;
+    if(h>=12)add('open:'+s.id,s.employee_id,'has been clocked in for '+Math.floor(h)+' hours, since '+fmtDateTime(s.clock_in)+'. Possible missed clock-out.',s,now+h);
+    else if(br>=2)add('break:'+s.break_started_at+s.id,s.employee_id,'has been on break for '+span(br)+'. Possible missed end of break.',s,now+br);
+  });
+  S.history.forEach(function(s){
+    var t=new Date(s.clock_in).getTime(),d=ymd(new Date(s.clock_in));
+    (days[s.employee_id]=days[s.employee_id]||{})[d]=1;team[d]=1;
+    if(t>=since)(byEmp[s.employee_id]=byEmp[s.employee_id]||[]).push(s);
+    if(t<since||s.approved||!s.clock_out)return;
+    var len=(new Date(s.clock_out)-t)/H;
+    if(len>=16)add('long:'+s.id+s.clock_out,s.employee_id,'worked '+span(len)+' in one shift on '+fmtDate(s.clock_in)+'. Possible missed clock-out.',s,t);
+    else if(len<5/60)add('short:'+s.id+s.clock_out,s.employee_id,'clocked out after '+span(len)+' on '+fmtDate(s.clock_in)+'.',s,t);
+  });
+  Object.keys(byEmp).forEach(function(id){
+    var l=byEmp[id].slice().sort(function(a,b){return new Date(a.clock_in)-new Date(b.clock_in)});
+    for(var i=1;i<l.length;i++){var a=l[i-1],b=l[i];
+      if(a.clock_out&&new Date(b.clock_in)<new Date(a.clock_out)&&!(a.approved&&b.approved))add('over:'+a.id+b.id+a.clock_out+b.clock_in,id,'has two shifts that overlap on '+fmtDate(b.clock_in)+'.',b,new Date(b.clock_in).getTime())}
+  });
+  // Worked this weekday three weeks running, but no punches this time (and the team did work that day).
+  if(S.historyFrom)S.employees.forEach(function(e){
+    if(!e.active)return;var mine=days[e.id]||{};
+    for(var n=1;n<=7;n++){var d=addDays(new Date(),-n),k=ymd(d);
+      if(team[k]&&!mine[k]&&[7,14,21].every(function(w){return mine[ymd(addDays(d,-w))]}))add('none:'+e.id+k,e.id,'has no punches on '+fmtDate(d)+', a day they usually work.',null,d.getTime(),k)}
+  });
+  var gone=dismissed();
+  return out.filter(function(a){return gone.indexOf(a.key)<0}).sort(function(a,b){return b.at-a.at});
+}
+function alertsPanel(){
+  if(!S.history.length&&!S.open.length)return '';
+  var l=findAlerts(),max=6;
+  var head='<section class="team-panel"><div class="team-panel-head"><h2>Possible missed punches</h2><span class="form-note">Last 14 days</span></div>';
+  if(!l.length)return head+'<p class="team-empty">Nothing to check. Every shift looks normal.</p></section>';
+  return head+'<ul class="team-alerts">'+l.slice(0,max).map(function(a){
+    return '<li><p><strong>'+esc(empName(a.employee_id))+'</strong> '+esc(a.text)+'</p><div class="team-alert-btns"><button class="secondary small" type="button" data-fix="'+esc(a.key)+'">'+(a.shift?'Fix shift':'Add shift')+'</button><button class="link-btn" type="button" data-dismiss="'+esc(a.key)+'">Dismiss</button></div></li>'}).join('')+'</ul>'+
+    (l.length>max?'<p class="form-note">And '+(l.length-max)+' more. They appear here as you clear these.</p>':'')+'</section>';
+}
+
+/* ---------- AI assistant: weekly summary (Pro and up) and questions (Team AI) ---------- */
+var ai=null,ASK_LIMIT=300;
+function plain(t){return String(t==null?'':t).replace(/\s+/g,' ').trim()}
+function weekLabel(mon){var o={month:'short',day:'numeric'};return mon.toLocaleDateString('en-US',o)+' to '+addDays(mon,6).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}
+function shiftsIn(mon){var a=mon.getTime(),b=addDays(mon,7).getTime();return S.history.filter(function(s){var t=new Date(s.clock_in).getTime();return t>=a&&t<b})}
+function totalsLine(p){return hrs(p.sum.total)+' total hours, '+hrs(p.sum.reg)+' regular, '+hrs(p.sum.ot)+' overtime, '+money(p.sum.gross)+' estimated gross pay'}
+function weekFacts(mon,rates){
+  var p=payroll(S.team,S.employees,shiftsIn(mon)),out='Week of '+weekLabel(mon)+(addDays(mon,7)>new Date()?' (this week, not finished)':'')+': '+totalsLine(p);
+  p.rows.filter(function(r){return r.shifts}).forEach(function(r){out+='\n- '+plain(r.emp.display_name)+': '+r.shifts+' shift'+(r.shifts===1?'':'s')+', '+hrs(r.total)+' hours, '+hrs(r.ot)+' overtime, '+money(r.gross)+' gross'+(rates?', '+money(r.rate)+' an hour':'')});
+  return out;
+}
+function commonFacts(){
+  return 'Team: '+plain(S.team.name)+'\nActive employees: '+S.employees.filter(function(e){return e.active}).length+'\nOvertime rule in use: hours over '+num(S.team.overtime_threshold_hours)+' in a Monday to Sunday week are paid at '+num(S.team.overtime_multiplier)+' times the hourly rate';
+}
+function openFacts(){return S.open.length?'Clocked in now:\n'+S.open.map(function(s){return '- '+plain(empName(s.employee_id))+' since '+fmtDateTime(s.clock_in)+(s.break_started_at?', on break since '+fmtTime(s.break_started_at):'')}).join('\n'):'Nobody is clocked in now.'}
+function alertFacts(){var l=findAlerts().slice(0,20);return l.length?'Possible missed punches:\n'+l.map(function(a){return '- '+plain(empName(a.employee_id))+' '+a.text}).join('\n'):'Possible missed punches: none found.'}
+function unapproved(list){return list.filter(function(s){return s.clock_out&&!s.approved}).length}
+function summaryFacts(mon){
+  var prev=addDays(mon,-7),sh=shiftsIn(mon),thisWeek=addDays(mon,7)>new Date(),out=[commonFacts(),weekFacts(mon,false)];
+  if(shiftsIn(prev).length)out.push('The week before: '+totalsLine(payroll(S.team,S.employees,shiftsIn(prev))));
+  out.push('Finished shifts not approved yet this week: '+unapproved(sh)+' of '+sh.filter(function(s){return s.clock_out}).length);
+  if(thisWeek)out.push(openFacts());
+  out.push(alertFacts());return out.join('\n\n');
+}
+function askFacts(){
+  var mon=startOfWeek(new Date()),base=[commonFacts(),openFacts(),alertFacts()],weeks=[],shifts=[];
+  for(var i=0;i<5;i++){var w=addDays(mon,-7*i);if(shiftsIn(w).length)weeks.push(weekFacts(w,i===0))}
+  var idle=S.employees.filter(function(e){return e.active&&!shiftsIn(mon).some(function(s){return s.employee_id===e.id&&s.clock_out})});
+  if(idle.length)base.push('No finished shifts yet this week: '+idle.map(function(e){return plain(e.display_name)+' ('+money(num(e.hourly_rate))+' an hour)'}).join(', '));
+  S.history.filter(function(s){return s.clock_out&&new Date(s.clock_in)>=addDays(mon,-7)}).forEach(function(s){
+    shifts.push('- '+plain(empName(s.employee_id))+', '+fmtDate(s.clock_in)+', '+fmtTime(s.clock_in)+' to '+fmtTime(s.clock_out)+', break '+(s.break_minutes||0)+' min, '+hrs(shiftHours(s))+' hours, '+(s.approved?'approved':'not approved'))});
+  // Newest first. Drop the oldest detail if a large team would not fit.
+  var out=base.concat(weeks).join('\n\n');
+  while(out.length>24000&&weeks.length>1){weeks.pop();out=base.concat(weeks).join('\n\n')}
+  out=out.slice(0,24000);
+  if(shifts.length){var part='\n\nShifts this week and last week:',cut=false;
+    shifts.forEach(function(l){if(cut)return;if(out.length+part.length+l.length>29000){cut=true;part+='\n(older shifts left out)';return}part+='\n'+l});out+=part}
+  return out;
+}
+// Shows the assistant's text safely: everything is escaped first, then bold and simple lists are added.
+function rich(t){
+  var html='',list='';
+  function close(){if(list){html+='</'+list+'>';list=''}}
+  String(t||'').split(/\n/).forEach(function(line){
+    var l=line.trim();if(!l){close();return}
+    var m=/^(?:[-*•]|(\d+)[.)])\s+(.*)$/.exec(l),k=m?(m[1]?'ol':'ul'):'',x=esc(m?m[2]:l.replace(/^#+\s*/,'')).replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>');
+    if(!m){close();html+='<p>'+x+'</p>';return}
+    if(list!==k){close();html+='<'+k+(m[1]&&m[1]!=='1'?' start="'+m[1]+'"':'')+'>';list=k}
+    html+='<li>'+x+'</li>';
+  });
+  close();return html;
+}
+async function aiPost(kind,body){
+  var gs=await C.auth.getSession(),tok=gs&&gs.data&&gs.data.session&&gs.data.session.access_token;
+  if(!tok)throw new Error('Please sign in again.');
+  body.team_id=S.team.id;body.today=new Date().toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'});
+  var res=await fetch('/api/ai/'+kind,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:JSON.stringify(body)}),data=null;
+  try{data=await res.json()}catch(e){}
+  if(!res.ok||!data||data.error){var er=new Error((data&&data.error)||'The assistant is not available right now. Try again later.');er.left=data&&data.left;throw er}
+  return data;
+}
+var IDEAS=['Who is close to overtime this week?','What will payroll come to this week?','What should I fix before I run payroll?','When do I have to pay overtime?'];
+function buildAi(){
+  var plan=planOf(),el=document.createElement('section'),mon=startOfWeek(new Date());
+  el.className='team-panel team-ai';
+  ai={key:S.team.id+plan+ymd(mon),el:el,chat:[],busy:false,saved:{},week:addDays(mon,-7),left:null};
+  if(plan==='free'){
+    el.innerHTML='<div class="team-panel-head"><h2>AI assistant</h2><button class="secondary" type="button" data-act="pro">See plans</button></div><p class="team-empty">Get a written summary of every week with Team Pro. With Team AI, ask about payroll, your team or anything else.</p>';
+    return;
+  }
+  el.innerHTML='<div class="team-panel-head"><h2>AI assistant</h2><span class="form-note" data-left></span></div>'+
+    '<div class="team-ai-sum"><div class="team-ai-sumhead"><h3>Weekly summary</h3><div class="team-range-btns"><button type="button" class="small" data-week="last">Last week</button><button type="button" class="small" data-week="this">This week so far</button></div></div><div class="team-ai-text" data-sum aria-live="polite"></div><div class="actions"><button class="secondary" type="button" data-write></button></div><p class="acct-msg" data-sum-msg role="status"></p></div>'+
+    (plan==='ai'?'<div class="team-ai-ask"><div class="team-ai-sumhead"><h3>Ask anything</h3><button class="link-btn" type="button" data-newchat hidden>New chat</button></div><div class="team-ai-log" role="log" aria-live="polite" hidden></div><div class="team-ai-ideas">'+IDEAS.map(function(q){return '<button class="secondary small" type="button" data-idea>'+esc(q)+'</button>'}).join('')+'</div>'+
+      '<form class="team-ai-form"><label class="field"><span>Your question</span><textarea name="q" rows="2" maxlength="2000" placeholder="Ask about payroll, your team or anything else"></textarea></label><button class="primary" type="submit">Ask</button></form><p class="acct-msg" data-ask-msg role="status"></p></div>':
+      '<p class="form-note">Want to ask questions too? Team AI answers questions about payroll, your team or anything else. <button class="link-btn" type="button" data-act="pro">See Team AI</button></p>')+
+    '<p class="form-note">Answers are written by Claude, an AI from Anthropic. When you use it, your team\'s names, hours and pay are sent to Anthropic'+(plan==='ai'?' with your question. Leave out passwords and Social Security numbers':'')+'. AI can make mistakes, so check anything important. This is not legal or tax advice.</p>';
+  $$('[data-week]',el).forEach(function(b){b.onclick=function(){ai.week=b.getAttribute('data-week')==='this'?mon:addDays(mon,-7);drawSummary()}});
+  $('[data-write]',el).onclick=writeSummary;
+  var f=$('.team-ai-form',el);
+  if(f){
+    f.onsubmit=function(e){e.preventDefault();ask(f.q.value)};
+    f.q.onkeydown=function(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){e.preventDefault();ask(f.q.value)}};
+    $$('[data-idea]',el).forEach(function(b){b.onclick=function(){ask(b.textContent)}});
+    $('[data-newchat]',el).onclick=function(){if(ai.busy)return;ai.chat=[];drawChat();$('[data-ask-msg]',el).textContent=''};
+  }
+  drawSummary();loadAi(ai);
+}
+async function loadAi(me){
+  if(demo){me.left=ASK_LIMIT;drawLeft();return}
+  var month=new Date().toISOString().slice(0,7)+'-01',mon=startOfWeek(new Date());
+  var rs=await Promise.all([C.from('team_weekly_summaries').select('week_start,summary,created_at').eq('team_id',S.team.id).gte('week_start',ymd(addDays(mon,-7))),C.from('team_ai_usage').select('used').eq('team_id',S.team.id).eq('period',month).eq('kind','ask')]);
+  if(me!==ai)return;
+  (rs[0].data||[]).forEach(function(x){if(!me.saved[x.week_start])me.saved[x.week_start]=x});
+  if(!rs[1].error&&me.left===null){me.left=Math.max(0,ASK_LIMIT-(rs[1].data[0]?rs[1].data[0].used:0));drawLeft()}
+  drawSummary();
+}
+function drawLeft(){if(planOf()==='ai'&&ai.left!==null)$('[data-left]',ai.el).textContent=ai.left+' of '+ASK_LIMIT+' questions left this month'}
+function drawSummary(){
+  var el=ai.el,k=ymd(ai.week),x=ai.saved[k],now=k===ymd(startOfWeek(new Date())),any=shiftsIn(ai.week).length;
+  $$('[data-week]',el).forEach(function(b){var on=(b.getAttribute('data-week')==='this')===now;b.className=(on?'primary':'secondary')+' small';b.setAttribute('aria-pressed',on)});
+  $('[data-sum]',el).innerHTML=x?rich(x.summary)+'<p class="form-note">Written '+esc(fmtDateTime(x.created_at))+'</p>':'<p class="team-empty">'+(any?'No summary yet for '+esc(weekLabel(ai.week))+'.':'No shifts in the week of '+esc(weekLabel(ai.week))+'.')+'</p>';
+  var w=$('[data-write]',el);w.hidden=!any;w.disabled=!!ai.writing;w.textContent=ai.writing?'Writing…':x?'Write it again':'Write summary';
+}
+async function writeSummary(){
+  var me=ai,mon=ai.week,k=ymd(mon),m=$('[data-sum-msg]',ai.el);if(me.writing)return;
+  me.writing=true;m.textContent='';m.classList.remove('error');drawSummary();
+  try{me.saved[k]=demo?{summary:DEMO_SUMMARY,created_at:new Date().toISOString()}:await aiPost('summary',{week_start:k,data:summaryFacts(mon)})}
+  catch(e){m.textContent=errText(e);m.classList.add('error')}
+  me.writing=false;if(me===ai)drawSummary();
+}
+function drawChat(){
+  var el=ai.el,log=$('.team-ai-log',el),n=ai.chat.length;
+  log.hidden=!n;$('.team-ai-ideas',el).hidden=!!n;$('[data-newchat]',el).hidden=!n;
+  log.innerHTML=ai.chat.map(function(c){return '<div class="team-ai-msg is-'+c.role+'"><span class="sr-only">'+(c.role==='user'?'You':'Assistant')+': </span>'+(c.role==='user'?'<p>'+esc(c.content)+'</p>':rich(c.content))+'</div>'}).join('')+(ai.busy?'<div class="team-ai-msg is-assistant is-wait"><p>Thinking…</p></div>':'');
+  var last=log.lastElementChild;if(last)log.scrollTop=ai.busy?log.scrollHeight:Math.max(0,last.offsetTop-70);
+}
+async function ask(q){
+  var me=ai,f=$('.team-ai-form',me.el),m=$('[data-ask-msg]',me.el),btn=$('button',f);q=String(q||'').trim();
+  m.textContent='';m.classList.remove('error');
+  if(me.busy)return;if(!q){m.textContent='Type a question first.';return}
+  me.busy=true;btn.disabled=true;me.chat.push({role:'user',content:q});f.q.value='';drawChat();
+  try{
+    var r=demo?await new Promise(function(ok){setTimeout(function(){ok({answer:DEMO_ANSWER,left:Math.max(0,me.left-1)})},400)}):await aiPost('ask',{messages:me.chat,data:askFacts()});
+    me.chat.push({role:'assistant',content:r.answer});me.left=r.left;
+  }catch(e){me.chat.pop();if(!f.q.value)f.q.value=q;m.textContent=errText(e);m.classList.add('error');if(typeof e.left==='number')me.left=e.left}
+  me.busy=false;btn.disabled=false;if(me!==ai)return;drawChat();drawLeft();
+}
+var DEMO_SUMMARY='- The team worked **168.4 hours**, with 4.0 hours of overtime and $3,071.20 estimated gross pay.\n- **Sam Ortiz** worked 44.0 hours, 4.0 of them overtime.\n- Check **Chris Walker**: a 17.4 hour shift on Wednesday looks like a missed clock-out.\n- **23 shifts** still need approval before payroll.';
+var DEMO_ANSWER='**Sam Ortiz** is the closest, with 31.5 of 40 hours so far this week.\n\n- Jordan Lee: 26.0 hours\n- Priya Shah: 24.5 hours\n\nIf Sam works a normal day tomorrow, he will be at about 41 hours, so 1 hour would be overtime.';
+// The assistant keeps its own element, so the dashboard's refresh does not wipe a chat or a half-typed question.
+function mountAi(){
+  var slot=$('[data-ai-slot]',app);if(!slot)return;
+  if(!ai||ai.key!==S.team.id+planOf()+ymd(startOfWeek(new Date())))buildAi();
+  var log=$('.team-ai-log',ai.el),top=ai.top||0;slot.replaceWith(ai.el);
+  if(log){log.scrollTop=top;log.onscroll=function(){ai.top=log.scrollTop}}
+  if(planOf()!=='free')drawSummary();
 }
 
 /* ---------- screenshots and photos on shifts ---------- */
@@ -600,6 +806,8 @@ function bindCommon(){
       var te=b.getAttribute('data-toggle-emp');if(te){var emp=S.employees.filter(function(x){return x.id===te})[0];if(demo)return flash('Preview mode: changes are not saved.');
         var tr=await C.from('team_employees').update({active:!emp.active}).eq('id',emp.id);if(tr.error)throw tr.error;await reload();flash(emp.active?'Employee deactivated.':'Employee reactivated.');return}
       var es=b.getAttribute('data-edit-shift');if(es)return shiftDialog(S.shifts.filter(function(x){return x.id===es})[0]);
+      var fx=b.getAttribute('data-fix');if(fx){var al=findAlerts().filter(function(x){return x.key===fx})[0];if(al)return al.shift?shiftDialog(al.shift):shiftDialog(null,{employee_id:al.employee_id,day:al.day});return}
+      var ds=b.getAttribute('data-dismiss');if(ds){dismissAlert(ds);return render()}
       var im=b.getAttribute('data-images');if(im)return imagesDialog((S.view==='employee'||demo==='employee'?S.empShifts:S.shifts).filter(function(x){return x.id===im})[0]);
       var rg=b.getAttribute('data-range');if(rg){if(rg!=='custom')setRange(rg);else S.range='custom';
         if(demo){S.shifts=(S.allShifts||[]).filter(function(s){var d=new Date(s.clock_in);return d>=S.from&&d<addDays(S.to,1)});return render()}
@@ -633,13 +841,13 @@ function boot(){
     var uid=st.user?st.user.id:null;
     user=st.user||null;
     if(uid===lastUid)return;lastUid=uid;
-    S.team=null;S.memberships=[];S.view=null;S.forceManagerSetup=false;S.msg='';
+    S.team=null;S.memberships=[];S.history=[];S.historyAt=0;ai=null;S.view=null;S.forceManagerSetup=false;S.msg='';
     if(!user){render();return}
     app.innerHTML='<p class="notice">Loading your team…</p>';
     reload();
   });
   clearInterval(refreshTimer);
-  refreshTimer=setInterval(function(){if(user&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]')&&S.team&&S.view!=='employee')reload(true)},60000);
+  refreshTimer=setInterval(function(){if(user&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]')&&!(document.activeElement&&app.contains(document.activeElement)&&/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName))&&S.team&&S.view!=='employee')reload(true)},60000);
 }
 if(window.TPAuth)boot();else{var tries=0;var w=setInterval(function(){tries++;if(window.TPAuth){clearInterval(w);boot()}else if(tries>100){clearInterval(w);boot()}},100)}
 })();

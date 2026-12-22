@@ -193,3 +193,33 @@
 .team-table td.is-pinned button{display:block;width:100%}
 .team-table td.is-pinned button+button{margin:6px 0 0}
 }
+
+/* v1.6.0 missed-punch alerts and AI assistant */
+.team-alerts{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.team-alerts li{display:flex;justify-content:space-between;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:10px 14px;background:var(--panel2);border:1px solid var(--line);border-left:4px solid #f5b942;border-radius:10px}
+.team-alerts p{margin:0;flex:1 1 260px}
+.team-alert-btns{display:flex;align-items:center;gap:8px}
+.team-ai h3{margin:0;font-size:17px}
+.team-ai-sumhead{display:flex;justify-content:space-between;align-items:center;gap:8px 12px;flex-wrap:wrap;margin-bottom:10px}
+.team-ai .actions{margin-top:10px}
+.team-ai-text p,.team-ai-msg p{margin:0 0 8px}
+.team-ai-text ul,.team-ai-text ol,.team-ai-msg ul,.team-ai-msg ol{margin:0 0 8px;padding-left:20px;display:grid;gap:6px}
+.team-ai-ask{margin-top:18px;padding-top:18px;border-top:1px solid var(--line)}
+.team-ai-log{position:relative;display:grid;gap:10px;max-height:460px;overflow-y:auto;overscroll-behavior:contain;margin-bottom:12px}
+.team-ai-log[hidden],.team-ai-ideas[hidden]{display:none}
+.team-ai-msg{max-width:min(92%,680px);padding:10px 14px;border-radius:14px;background:var(--panel2);border:1px solid var(--line);overflow-wrap:anywhere}
+.team-ai-msg>:last-child{margin-bottom:0}
+.team-ai-msg.is-user{justify-self:end;background:#2a1a3d;border-color:#4a2a73;white-space:pre-wrap}
+.team-ai-msg.is-wait{color:var(--muted)}
+.team-ai-ideas{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.team-ai-ideas button{text-align:left;white-space:normal}
+.team-ai-form{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end}
+.team-ai-form .field{margin:0}
+.team-ai-form textarea{background:#111;border:1px solid #3a3a3a;color:var(--ink);border-radius:8px;padding:10px 12px;width:100%;font:inherit;font-size:16px;resize:vertical;min-height:64px}
+.team-ai .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.team-pricing-grid{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.tp-dialog.team-pricing-dialog{width:min(960px,calc(100% - 24px))}
+.team-pricing-section .team-pricing-grid{grid-template-columns:repeat(2,1fr)}
+@media(max-width:560px){.team-pricing-section .team-pricing-grid{grid-template-columns:1fr}}
+@media(max-width:560px){.team-ai-form{grid-template-columns:1fr}.team-ai-form .primary{width:100%}}
+.team-price-card ul{align-content:start}
