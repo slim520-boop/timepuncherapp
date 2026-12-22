@@ -58,7 +58,8 @@ async function subscribe(req, env) {
 // ---------------------------------------------------------------------------
 // TimePuncher v1.4.19 billing (Stripe subscriptions for Team Pro / Team Unlimited)
 // Secrets (Worker secrets, never in site files): STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
-// STRIPE_PRICE_PRO, STRIPE_PRICE_UNLIMITED, SUPABASE_SERVICE_ROLE_KEY, optional SUPABASE_URL.
+// SUPABASE_SERVICE_ROLE_KEY, optional SUPABASE_URL.
+// STRIPE_PRO_499 and STRIPE_AI_999 are plain variables holding the Stripe price ids for Team Pro ($4.99) and Team Unlimited ($9.99).
 // ---------------------------------------------------------------------------
 const SITE = 'https://time-puncher.com';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -149,7 +150,7 @@ async function billingCheckout(req, env) {
   if (!tier) return json({ error: 'Choose Team Pro or Team Unlimited.' }, 400);
   const a = await authOwner(req, env, body.team_id);
   if (a.error) return a.error;
-  const priceId = tier === 'unlimited' ? env.STRIPE_PRICE_UNLIMITED : env.STRIPE_PRICE_PRO;
+  const priceId = tier === 'unlimited' ? env.STRIPE_AI_999 : env.STRIPE_PRO_499;
   if (!priceId) return json({ error: 'Billing is not configured yet.' }, 503);
   const team = a.team;
   // Already subscribed: send to the Billing Portal so they can switch plans without a duplicate subscription.
@@ -243,8 +244,8 @@ function subPeriodEnd(sub) {
   return ts ? new Date(ts * 1000).toISOString() : null;
 }
 function tierForPrice(env, priceId, fallbackTier) {
-  if (priceId && env.STRIPE_PRICE_UNLIMITED && priceId === env.STRIPE_PRICE_UNLIMITED) return 'unlimited';
-  if (priceId && env.STRIPE_PRICE_PRO && priceId === env.STRIPE_PRICE_PRO) return 'pro';
+  if (priceId && env.STRIPE_AI_999 && priceId === env.STRIPE_AI_999) return 'unlimited';
+  if (priceId && env.STRIPE_PRO_499 && priceId === env.STRIPE_PRO_499) return 'pro';
   return fallbackTier === 'unlimited' ? 'unlimited' : 'pro';
 }
 function invoiceSubscriptionId(inv) {

@@ -11,7 +11,7 @@ var A=null,C=null,user=null;
 var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,images:[],imagesReady:false,range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
 var tick=null,refreshTimer=null;
 var demo=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?new URLSearchParams(location.search).get('demo'):null;
-var PLAN_NOTE='Free up to 5 active employees · Team Pro $9/mo up to 25 · Team Unlimited $15/mo unlimited';
+var PLAN_NOTE='Free up to 5 active employees · Team Pro $4.99/mo up to 25 · Team Unlimited $9.99/mo unlimited';
 var billingNotice=null;
 (function(){try{var u=new URL(location.href),b=u.searchParams.get('billing');if(b==='success'||b==='cancel'){billingNotice=b;u.searchParams.delete('billing');history.replaceState(null,'',u.pathname+(u.searchParams.toString()?'?'+u.searchParams.toString():'')+u.hash)}}catch(e){}})();
 
@@ -31,8 +31,8 @@ function toLocalInput(t){if(!t)return '';var d=new Date(t);return ymd(d)+'T'+pad
 function fromLocalInput(v){if(!v)return null;var d=new Date(v);return isNaN(d)?null:d.toISOString()}
 function elapsed(from,minusMs){var s=Math.max(0,Math.floor((Date.now()-new Date(from).getTime()-(minusMs||0))/1000));return Math.floor(s/3600)+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60)}
 function errText(e){var m=(e&&e.message)||String(e||'Something went wrong');
-  if(/PRO_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Team Pro supports up to 25 active employees. Upgrade to Team Unlimited ($15/mo) for unlimited employees.';
-  if(/FREE_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Free teams are limited to 5 active employees. Upgrade to add more: Team Pro is $9/mo for up to 25 employees, or Team Unlimited is $15/mo for unlimited employees. Use the Upgrade button at the top of your dashboard.';
+  if(/PRO_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Team Pro supports up to 25 active employees. Upgrade to Team Unlimited ($9.99/mo) for unlimited employees.';
+  if(/FREE_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Free teams are limited to 5 active employees. Upgrade to add more: Team Pro is $4.99/mo for up to 25 employees, or Team Unlimited is $9.99/mo for unlimited employees. Use the Upgrade button at the top of your dashboard.';
   var i=m.indexOf(': ');if(/^[A-Z_]+: /.test(m)&&i>0)m=m.slice(i+2);
   if(/Failed to fetch|NetworkError/i.test(m))return 'You appear to be offline. Try again when you are connected.';
   return m.charAt(0).toUpperCase()+m.slice(1)}
@@ -216,10 +216,10 @@ function billingBannerHtml(){
 function planBar(){
   var active=S.employees.filter(function(e){return e.active}).length,plan=planOf(),label,btns='';
   if(plan==='unlimited'){
-    label='Team Unlimited ($15/mo) · '+active+' active employee'+(active===1?'':'s');
+    label='Team Unlimited ($9.99/mo) · '+active+' active employee'+(active===1?'':'s');
     btns='<button class="secondary" type="button" data-act="billing-portal">Manage billing</button>';
   }else if(plan==='pro'){
-    label='Team Pro ($9/mo) · '+active+' / 25 active employees';
+    label='Team Pro ($4.99/mo) · '+active+' / 25 active employees';
     btns='<button class="secondary" type="button" data-act="pro">Upgrade to Unlimited</button><button class="secondary" type="button" data-act="billing-portal">Manage billing</button>';
   }else{
     label='Free plan · '+active+' / 5 active employees';
@@ -306,7 +306,7 @@ function pinSecurityPanel(){
 }
 
 function priceBtn(tier){
-  var plan=planOf(),name=tier==='unlimited'?'Unlimited':'Pro',price=tier==='unlimited'?'$15/mo':'$9/mo';
+  var plan=planOf(),name=tier==='unlimited'?'Unlimited':'Pro',price=tier==='unlimited'?'$9.99/mo':'$4.99/mo';
   var subbed=hasBilling()&&['active','trialing','past_due'].indexOf(S.team.subscription_status)>=0;
   if(plan===tier)return '<button class="secondary" type="button" disabled>Current plan</button>';
   if(plan!=='free'||subbed)return '<button class="secondary" type="button" data-act="billing-portal">'+(tier==='unlimited'?'Switch to Unlimited':'Switch to Pro')+' in billing</button>';
@@ -317,8 +317,8 @@ function managerView(){
     '<dialog class="tp-dialog" id="team-dialog"></dialog><dialog class="tp-dialog team-pricing-dialog" id="pro-dialog" aria-labelledby="pro-dialog-title"><div class="team-pricing-head"><h2 id="pro-dialog-title">Choose your team plan</h2><button class="secondary small" type="button" data-act="close-pro" aria-label="Close pricing">Close</button></div>'+
     '<p class="form-note">Flat monthly price per team. Billed securely through Stripe. Cancel anytime.</p>'+
     '<div class="team-pricing-grid">'+
-    '<div class="team-price-card'+(planOf()==='pro'?' is-current':'')+'"><h3>Team Pro</h3><p class="team-price"><strong>$9</strong><span>/month</span></p><ul><li>Up to 25 active employees</li><li>PIN kiosk + phone clock-in</li><li>Screenshots and photos on shifts</li><li>Shift approvals</li><li>Payroll CSV export</li><li>Cancel anytime</li></ul>'+priceBtn('pro')+'</div>'+
-    '<div class="team-price-card is-featured'+(planOf()==='unlimited'?' is-current':'')+'"><h3>Team Unlimited</h3><p class="team-price"><strong>$15</strong><span>/month</span></p><ul><li>Unlimited active employees</li><li>Everything in Pro</li><li>Cancel anytime</li></ul>'+priceBtn('unlimited')+'</div>'+
+    '<div class="team-price-card'+(planOf()==='pro'?' is-current':'')+'"><h3>Team Pro</h3><p class="team-price"><strong>$4.99</strong><span>/month</span></p><ul><li>Up to 25 active employees</li><li>PIN kiosk + phone clock-in</li><li>Screenshots and photos on shifts</li><li>Shift approvals</li><li>Payroll CSV export</li><li>Cancel anytime</li></ul>'+priceBtn('pro')+'</div>'+
+    '<div class="team-price-card is-featured'+(planOf()==='unlimited'?' is-current':'')+'"><h3>Team Unlimited</h3><p class="team-price"><strong>$9.99</strong><span>/month</span></p><ul><li>Unlimited active employees</li><li>Everything in Pro</li><li>Cancel anytime</li></ul>'+priceBtn('unlimited')+'</div>'+
     '</div><p class="acct-msg team-billing-msg" id="pro-dialog-msg" role="status" aria-live="polite"></p>'+
     (hasBilling()&&planOf()!=='free'?'<p class="form-note">Already subscribed? Use <button class="link-btn" type="button" data-act="billing-portal">Manage billing</button> to switch plans, update your card or cancel.</p>':'')+
     '</dialog>';
