@@ -443,7 +443,7 @@ ${AI_DATA_RULES} team_data covers about the last five weeks. If it does not answ
 
 For questions about pay, overtime, break or tax rules: rules differ by state and can change, and you cannot look anything up. Give the general rule, ask which state they are in if it matters, and point them to their state labor department or the US Department of Labor to confirm. You are not a lawyer or an accountant.
 
-You cannot change anything in TimePuncher, send messages, or see images. If something needs changing, say where: shifts are edited in the "Shifts & payroll export" section, and people in "Team roster & setup".
+You cannot change anything in TimePuncher, send messages, or see images. If something needs changing, say where: shifts are edited in the "Shifts & payroll export" section, people and GPS in "Team roster & setup", the work schedule and shift swaps in "Schedule", and saved paydays and pay stubs in "Pay runs". TimePuncher does not send money to employees, work out taxes or file tax forms.
 
 State facts about employees without judging them. Decisions about discipline, pay or firing belong to the manager.
 
@@ -558,6 +558,12 @@ async function aiSummary(req, env) {
 // Shift screenshots (v1.5.0): runs on a cron trigger. Expires images after 90 days, then erases every
 // removed file through the Storage API. Access to a removed image ends at once; this only frees the file.
 // ---------------------------------------------------------------------------
+// Deletes clock-in and clock-out locations once they are 90 days old.
+async function cleanLocations(env) {
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) return { skipped: true };
+  const r = await fetch(sbUrl(env) + '/rest/v1/team_punch_locations?expires_at=lt.' + encodeURIComponent(new Date().toISOString()), { method: 'DELETE', headers: sbHeaders(env) });
+  if (!r.ok) throw new Error('punch_locations delete ' + r.status);
+}
 async function cleanShiftImages(env) {
   if (!env.SUPABASE_SERVICE_ROLE_KEY) return { skipped: true };
   const h = sbHeaders(env), base = sbUrl(env);
@@ -584,7 +590,8 @@ const NF = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta nam
 const REDIRECTS = { '/teams': '/team/', '/teams/': '/team/', '/privacy': '/privacy.html', '/privacy/': '/privacy.html', '/terms': '/terms.html', '/terms/': '/terms.html' };
 export default {
   async scheduled(event, env) {
-    await cleanShiftImages(env);
+    const done = await Promise.allSettled([cleanShiftImages(env), cleanLocations(env)]);
+    const bad = done.find(x => x.status === 'rejected'); if (bad) throw bad.reason;
   },
   async fetch(req, env) {
     const url = new URL(req.url);
