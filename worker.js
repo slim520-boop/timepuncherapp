@@ -581,7 +581,7 @@ async function cleanShiftImages(env) {
 }
 
 const NF = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found | TimePuncher</title><meta name="robots" content="noindex"><link rel="stylesheet" href="/style.css"></head><body><main class="shell" style="padding:64px 0"><h1>Page not found</h1><p><a href="/">Back to TimePuncher</a></p></main></body></html>';
-const REDIRECTS = { '/privacy': '/privacy.html', '/privacy/': '/privacy.html', '/terms': '/terms.html', '/terms/': '/terms.html' };
+const REDIRECTS = { '/teams': '/team/', '/teams/': '/team/', '/privacy': '/privacy.html', '/privacy/': '/privacy.html', '/terms': '/terms.html', '/terms/': '/terms.html' };
 export default {
   async scheduled(event, env) {
     await cleanShiftImages(env);
