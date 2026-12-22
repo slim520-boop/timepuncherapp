@@ -13,7 +13,7 @@ var tick=null,refreshTimer=null;
 var demo=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?new URLSearchParams(location.search).get('demo'):null;
 var PLAN_NOTE='Free up to 5 active employees · Team Pro $4.99/mo up to 25 · Team Unlimited AI $9.99/mo with no employee limit and an AI assistant';
 var billingNotice=null;
-(function(){try{var u=new URL(location.href),b=u.searchParams.get('billing');if(b==='success'||b==='cancel'){billingNotice=b;if(b==='success'){try{window.rampify&&window.rampify.trackConversion&&window.rampify.trackConversion({label:'purchase'})}catch(e){}}u.searchParams.delete('billing');history.replaceState(null,'',u.pathname+(u.searchParams.toString()?'?'+u.searchParams.toString():'')+u.hash)}}catch(e){}})();
+(function(){try{var u=new URL(location.href),b=u.searchParams.get('billing');if(b==='success'||b==='cancel'){billingNotice=b;u.searchParams.delete('billing');history.replaceState(null,'',u.pathname+(u.searchParams.toString()?'?'+u.searchParams.toString():'')+u.hash)}}catch(e){}})();
 
 function $(s,el){return (el||document).querySelector(s)}
 function $$(s,el){return Array.prototype.slice.call((el||document).querySelectorAll(s))}
@@ -624,7 +624,7 @@ async function ask(q){
   me.busy=true;btn.disabled=true;me.chat.push({role:'user',content:q});f.q.value='';drawChat();
   try{
     var r=demo?await new Promise(function(ok){setTimeout(function(){ok({answer:DEMO_ANSWER,left:Math.max(0,me.left-1)})},400)}):await aiPost('ask',{messages:me.chat,data:askFacts()});
-    me.chat.push({role:'assistant',content:r.answer});me.left=r.left;if(!demo&&!window.__tpChatTracked){window.__tpChatTracked=true;try{window.rampify&&window.rampify.trackConversion&&window.rampify.trackConversion({label:'chat'})}catch(e){}}
+    me.chat.push({role:'assistant',content:r.answer});me.left=r.left;
   }catch(e){me.chat.pop();if(!f.q.value)f.q.value=q;m.textContent=errText(e);m.classList.add('error');if(typeof e.left==='number')me.left=e.left}
   me.busy=false;btn.disabled=false;if(me!==ai)return;drawChat();drawLeft();
 }
