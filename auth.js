@@ -81,7 +81,7 @@ window.TPAuth={
   client:client,
   status:function(){return status},
   onChange:function(fn){listeners.push(fn);try{fn(status)}catch(e){}return function(){listeners=listeners.filter(function(f){return f!==fn})}},
-  signUp:async function(email,password){var r=await client.auth.signUp({email:email,password:password,options:{emailRedirectTo:ACCOUNT_URL}});if(r.error)throw new Error(errMsg(r.error));var u=r.data&&r.data.user;if(u&&Array.isArray(u.identities)&&u.identities.length===0)throw new Error('An account with that email already exists. Sign in or reset your password.');return {needsConfirm:!r.data.session}},
+  signUp:async function(email,password){var r=await client.auth.signUp({email:email,password:password,options:{emailRedirectTo:ACCOUNT_URL}});if(r.error)throw new Error(errMsg(r.error));var u=r.data&&r.data.user;if(u&&Array.isArray(u.identities)&&u.identities.length===0)throw new Error('An account with that email already exists. Sign in or reset your password.');try{window.rampify&&window.rampify.trackConversion&&window.rampify.trackConversion({label:'signup'})}catch(e){}return {needsConfirm:!r.data.session}},
   signIn:async function(email,password){var r=await client.auth.signInWithPassword({email:email,password:password});if(r.error)throw new Error(errMsg(r.error));return r.data},
   magicLink:async function(email){var r=await client.auth.signInWithOtp({email:email,options:{emailRedirectTo:ACCOUNT_URL,shouldCreateUser:false}});if(r.error)throw new Error(errMsg(r.error))},
   resetPassword:async function(email){var r=await client.auth.resetPasswordForEmail(email,{redirectTo:ACCOUNT_URL});if(r.error)throw new Error(errMsg(r.error))},
