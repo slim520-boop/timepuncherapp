@@ -128,6 +128,13 @@ async function stripeGet(env, path) {
   return { ok: r.ok, status: r.status, data };
 }
 
+async function stripeDelete(env, path) {
+  const r = await fetch('https://api.stripe.com/v1/' + path, { method: 'DELETE', headers: { authorization: 'Bearer ' + env.STRIPE_SECRET_KEY } });
+  let data = null;
+  try { data = await r.json(); } catch (e) {}
+  return { ok: r.ok, status: r.status, data };
+}
+
 async function createPortal(env, customerId) {
   const p = await stripePost(env, 'billing_portal/sessions', { customer: customerId, return_url: SITE + '/team/', configuration: env.STRIPE_PORTAL_CONFIG_ID || undefined });
   if (!p.ok || !p.data || !p.data.url) return json({ error: 'Could not open billing management. Try again later.' }, 502);
@@ -286,7 +293,11 @@ async function billingWebhook(req, env) {
       if (obj.mode && obj.mode !== 'subscription') return json({ received: true }, 200);
       const subId = idOf(obj.subscription);
       const team = await resolveTeam(env, { teamId: (obj.metadata && obj.metadata.team_id) || obj.client_reference_id, subscriptionId: subId, customerId: idOf(obj.customer) });
-      if (!team) return json({ received: true }, 200);
+      if (!team) {
+        // The team was deleted while checkout was open: do not leave a subscription nobody can manage.
+        if (subId && env.STRIPE_SECRET_KEY && obj.metadata && UUID_RE.test(String(obj.metadata.team_id || ''))) await cancelSubscription(env, subId);
+        return json({ received: true }, 200);
+      }
       if (subId && env.STRIPE_SECRET_KEY) {
         const s = await stripeGet(env, 'subscriptions/' + encodeURIComponent(subId));
         if (!s.ok || !s.data) return json({ error: 'stripe_fetch_failed' }, 502);
@@ -315,6 +326,78 @@ async function billingWebhook(req, env) {
   return json({ received: true }, 200);
 }
 
+// ---------------------------------------------------------------------------
+// Account deletion (v1.4.22): cancel the Stripe subscription of every team the caller owns, then
+// delete the account. If a cancellation cannot be confirmed, nothing is deleted.
+// Backed up in the database by the teams_block_delete_with_subscription trigger.
+// ---------------------------------------------------------------------------
+const ENDED_SUB_STATUSES = ['canceled', 'incomplete_expired'];
+// Public browser key (same one as auth.js). Used with the caller's own token, so row level security applies.
+function sbPublicKey(env) { return env.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_C6tJ-V-FWeuD9G31GjVbKQ_cz_bxjCg'; }
+
+function stripeMissing(r) {
+  const e = r && r.data && r.data.error;
+  // "a similar object exists in live/test mode" means the wrong key is set, not that the object is gone.
+  return !!e && e.code === 'resource_missing' && !/similar object exists/i.test(e.message || '');
+}
+// Resolves only once Stripe confirms the subscription has ended (or never existed). Throws otherwise.
+async function cancelSubscription(env, subId) {
+  const path = 'subscriptions/' + encodeURIComponent(subId);
+  const d = await stripeDelete(env, path);
+  if (d.ok && d.data && ENDED_SUB_STATUSES.includes(d.data.status)) return;
+  // Stripe answers "missing" when canceling an already canceled subscription, so check its real state.
+  const g = await stripeGet(env, path);
+  if (stripeMissing(g) || (g.ok && g.data && ENDED_SUB_STATUSES.includes(g.data.status))) return;
+  throw new Error('stripe_cancel_' + d.status);
+}
+async function cancelTeamSubscriptions(env, team) {
+  const ids = new Set();
+  if (team.stripe_subscription_id) ids.add(team.stripe_subscription_id);
+  if (team.stripe_customer_id) {
+    // Also catch a subscription for this team that the webhook never linked.
+    const l = await stripeGet(env, 'subscriptions?limit=100&customer=' + encodeURIComponent(team.stripe_customer_id));
+    if (l.ok && l.data && Array.isArray(l.data.data)) {
+      for (const s of l.data.data) if (s.metadata && s.metadata.team_id === team.id) ids.add(s.id);
+    } else if (!stripeMissing(l)) throw new Error('stripe_list_' + l.status);
+  }
+  for (const id of ids) await cancelSubscription(env, id);
+}
+
+async function accountDelete(req, env) {
+  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get('authorization') || '');
+  if (!m) return json({ error: 'Please sign in again.' }, 401);
+  const asUser = { apikey: sbPublicKey(env), authorization: 'Bearer ' + m[1], 'content-type': 'application/json' };
+  let teams;
+  try {
+    const ur = await fetch(sbUrl(env) + '/auth/v1/user', { headers: asUser });
+    if (ur.status === 401 || ur.status === 403) return json({ error: 'Please sign in again.' }, 401);
+    const user = ur.ok ? await ur.json() : null;
+    if (!user || !user.id) throw new Error('auth_' + ur.status);
+    const tr = await fetch(sbUrl(env) + '/rest/v1/teams?owner_id=eq.' + encodeURIComponent(user.id) + '&select=id,stripe_customer_id,stripe_subscription_id,subscription_status', { headers: asUser });
+    teams = tr.ok ? await tr.json() : null;
+    if (!Array.isArray(teams)) throw new Error('teams_' + tr.status);
+  } catch (e) {
+    return json({ error: 'Could not check your account. Nothing was deleted. Try again.' }, 502);
+  }
+  const billed = teams.filter(t => t.stripe_subscription_id || t.stripe_customer_id);
+  const keep = 'We could not cancel your paid plan, so your account was not deleted. Try again, or cancel it from Manage billing in your team dashboard first.';
+  if (billed.length && !billingConfigured(env)) return json({ error: keep }, 503);
+  try {
+    for (const team of billed) {
+      await cancelTeamSubscriptions(env, team);
+      await sbPatchTeam(env, team.id, { plan: 'free', max_employees: 5, subscription_status: 'canceled' });
+    }
+  } catch (e) {
+    return json({ error: keep }, 502);
+  }
+  let deleted = false;
+  try {
+    deleted = (await fetch(sbUrl(env) + '/rest/v1/rpc/delete_my_account', { method: 'POST', headers: asUser, body: '{}' })).ok;
+  } catch (e) {}
+  if (!deleted) return json({ error: (billed.length ? 'Your paid plan is canceled, but your' : 'Your') + ' account could not be deleted. Try again.' }, 502);
+  return json({ ok: true }, 200);
+}
+
 const NF = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found | TimePuncher</title><meta name="robots" content="noindex"><link rel="stylesheet" href="/style.css"></head><body><main class="shell" style="padding:64px 0"><h1>Page not found</h1><p><a href="/">Back to TimePuncher</a></p></main></body></html>';
 const REDIRECTS = { '/privacy': '/privacy.html', '/privacy/': '/privacy.html', '/terms': '/terms.html', '/terms/': '/terms.html' };
 export default {
@@ -332,6 +415,10 @@ export default {
       if (url.pathname === '/api/billing/webhook') return billingWebhook(req, env);
       if (url.pathname === '/api/billing/portal') return billingPortal(req, env);
       return billingCheckout(req, env);
+    }
+    if (url.pathname === '/api/account/delete') {
+      if (req.method !== 'POST') return new Response(JSON.stringify({ error: 'Method not allowed.' }), { status: 405, headers: { 'content-type': 'application/json; charset=utf-8', allow: 'POST' } });
+      return accountDelete(req, env);
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
