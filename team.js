@@ -11,7 +11,7 @@ var A=null,C=null,user=null;
 var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,images:[],imagesReady:false,history:[],historyAt:0,historyFrom:null,range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
 var tick=null,refreshTimer=null;
 var demo=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?new URLSearchParams(location.search).get('demo'):null;
-var PLAN_NOTE='Free up to 5 active employees · Team Pro $9/mo up to 25 · Team Unlimited $15/mo unlimited · Team AI $24/mo with the AI assistant';
+var PLAN_NOTE='Free up to 5 active employees · Team Pro $4.99/mo up to 25 · Team Unlimited AI $9.99/mo with no employee limit and an AI assistant';
 var billingNotice=null;
 (function(){try{var u=new URL(location.href),b=u.searchParams.get('billing');if(b==='success'||b==='cancel'){billingNotice=b;u.searchParams.delete('billing');history.replaceState(null,'',u.pathname+(u.searchParams.toString()?'?'+u.searchParams.toString():'')+u.hash)}}catch(e){}})();
 
@@ -31,8 +31,8 @@ function toLocalInput(t){if(!t)return '';var d=new Date(t);return ymd(d)+'T'+pad
 function fromLocalInput(v){if(!v)return null;var d=new Date(v);return isNaN(d)?null:d.toISOString()}
 function elapsed(from,minusMs){var s=Math.max(0,Math.floor((Date.now()-new Date(from).getTime()-(minusMs||0))/1000));return Math.floor(s/3600)+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60)}
 function errText(e){var m=(e&&e.message)||String(e||'Something went wrong');
-  if(/PRO_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Team Pro supports up to 25 active employees. Upgrade to Team Unlimited ($15/mo) for unlimited employees.';
-  if(/FREE_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Free teams are limited to 5 active employees. Upgrade to add more: Team Pro is $9/mo for up to 25 employees, or Team Unlimited is $15/mo for unlimited employees. Use the Upgrade button at the top of your dashboard.';
+  if(/PRO_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Team Pro supports up to 25 active employees. Upgrade to Team Unlimited AI ($9.99/mo) for unlimited employees.';
+  if(/FREE_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Free teams are limited to 5 active employees. Upgrade to add more: Team Pro is $4.99/mo for up to 25 employees, or Team Unlimited AI is $9.99/mo for unlimited employees. Use the Upgrade button at the top of your dashboard.';
   var i=m.indexOf(': ');if(/^[A-Z_]+: /.test(m)&&i>0)m=m.slice(i+2);
   if(/Failed to fetch|NetworkError/i.test(m))return 'You appear to be offline. Try again when you are connected.';
   return m.charAt(0).toUpperCase()+m.slice(1)}
@@ -223,7 +223,7 @@ function liveStrip(){
   }).join('')+'</div></section>';
 }
 
-var PLANS={pro:{name:'Team Pro',price:'$9'},unlimited:{name:'Team Unlimited',price:'$15'},ai:{name:'Team AI',price:'$24'}};
+var PLANS={pro:{name:'Team Pro',price:'$4.99'},ai:{name:'Team Unlimited AI',price:'$9.99'}};
 function planOf(){var p=S.team&&S.team.plan;return PLANS[p]?p:'free'}
 function hasBilling(){return !!(S.team&&S.team.stripe_customer_id)}
 function billingBannerHtml(){
@@ -339,8 +339,7 @@ function managerView(){
     '<p class="form-note">Flat monthly price per team. Billed securely through Stripe. Cancel anytime.</p>'+
     '<div class="team-pricing-grid">'+
     priceCard('pro',['Up to 25 active employees','PIN kiosk + phone clock-in','Screenshots and photos on shifts','AI weekly summary','Shift approvals','Payroll CSV export','Cancel anytime'])+
-    priceCard('unlimited',['Unlimited active employees','Everything in Pro','Cancel anytime'])+
-    priceCard('ai',['Everything in Unlimited','Ask the AI assistant anything: payroll, your team or any other topic','300 questions a month','Cancel anytime'],true)+
+    priceCard('ai',['Unlimited active employees','Everything in Pro','Ask the AI assistant anything: payroll, your team or any other topic','300 questions a month','Cancel anytime'],true)+
     '</div><p class="acct-msg team-billing-msg" id="pro-dialog-msg" role="status" aria-live="polite"></p>'+
     (hasBilling()&&planOf()!=='free'?'<p class="form-note">Already subscribed? Use <button class="link-btn" type="button" data-act="billing-portal">Manage billing</button> to switch plans, update your card or cancel.</p>':'')+
     '</dialog>';
@@ -490,7 +489,7 @@ function alertsPanel(){
     (l.length>max?'<p class="form-note">And '+(l.length-max)+' more. They appear here as you clear these.</p>':'')+'</section>';
 }
 
-/* ---------- AI assistant: weekly summary (Pro and up) and questions (Team AI) ---------- */
+/* ---------- AI assistant: weekly summary (Pro and up) and questions (Team Unlimited AI) ---------- */
 var ai=null,ASK_LIMIT=300;
 function plain(t){return String(t==null?'':t).replace(/\s+/g,' ').trim()}
 function weekLabel(mon){var o={month:'short',day:'numeric'};return mon.toLocaleDateString('en-US',o)+' to '+addDays(mon,6).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}
@@ -557,14 +556,14 @@ function buildAi(){
   el.className='team-panel team-ai';
   ai={key:S.team.id+plan+ymd(mon),el:el,chat:[],busy:false,saved:{},week:addDays(mon,-7),left:null};
   if(plan==='free'){
-    el.innerHTML='<div class="team-panel-head"><h2>AI assistant</h2><button class="secondary" type="button" data-act="pro">See plans</button></div><p class="team-empty">Get a written summary of every week with Team Pro. With Team AI, ask about payroll, your team or anything else.</p>';
+    el.innerHTML='<div class="team-panel-head"><h2>AI assistant</h2><button class="secondary" type="button" data-act="pro">See plans</button></div><p class="team-empty">Get a written summary of every week with Team Pro. With Team Unlimited AI, ask about payroll, your team or anything else.</p>';
     return;
   }
   el.innerHTML='<div class="team-panel-head"><h2>AI assistant</h2><span class="form-note" data-left></span></div>'+
     '<div class="team-ai-sum"><div class="team-ai-sumhead"><h3>Weekly summary</h3><div class="team-range-btns"><button type="button" class="small" data-week="last">Last week</button><button type="button" class="small" data-week="this">This week so far</button></div></div><div class="team-ai-text" data-sum aria-live="polite"></div><div class="actions"><button class="secondary" type="button" data-write></button></div><p class="acct-msg" data-sum-msg role="status"></p></div>'+
     (plan==='ai'?'<div class="team-ai-ask"><div class="team-ai-sumhead"><h3>Ask anything</h3><button class="link-btn" type="button" data-newchat hidden>New chat</button></div><div class="team-ai-log" role="log" aria-live="polite" hidden></div><div class="team-ai-ideas">'+IDEAS.map(function(q){return '<button class="secondary small" type="button" data-idea>'+esc(q)+'</button>'}).join('')+'</div>'+
       '<form class="team-ai-form"><label class="field"><span>Your question</span><textarea name="q" rows="2" maxlength="2000" placeholder="Ask about payroll, your team or anything else"></textarea></label><button class="primary" type="submit">Ask</button></form><p class="acct-msg" data-ask-msg role="status"></p></div>':
-      '<p class="form-note">Want to ask questions too? Team AI answers questions about payroll, your team or anything else. <button class="link-btn" type="button" data-act="pro">See Team AI</button></p>')+
+      '<p class="form-note">Want to ask questions too? Team Unlimited AI answers questions about payroll, your team or anything else. <button class="link-btn" type="button" data-act="pro">See the plan</button></p>')+
     '<p class="form-note">Answers are written by Claude, an AI from Anthropic. When you use it, your team\'s names, hours and pay are sent to Anthropic'+(plan==='ai'?' with your question. Leave out passwords and Social Security numbers':'')+'. AI can make mistakes, so check anything important. This is not legal or tax advice.</p>';
   $$('[data-week]',el).forEach(function(b){b.onclick=function(){ai.week=b.getAttribute('data-week')==='this'?mon:addDays(mon,-7);drawSummary()}});
   $('[data-write]',el).onclick=writeSummary;

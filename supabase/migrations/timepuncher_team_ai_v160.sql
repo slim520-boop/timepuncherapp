@@ -1,7 +1,8 @@
--- TimePuncher v1.6.0: Team AI plan ($24/mo), AI usage limits and saved weekly summaries.
+-- TimePuncher v1.6.0: Team Unlimited AI plan, AI usage limits and saved weekly summaries.
 -- Idempotent and non-destructive. Safe to apply before the site is deployed.
 --
---   * plan 'ai' includes everything in 'unlimited', plus the AI assistant.
+--   * plan 'ai' has no employee limit, everything in 'pro' and the AI assistant. It replaces 'unlimited', which is no
+--     longer sold. 'unlimited' stays allowed so the old value never breaks anything.
 --   * team_ai_usage counts AI requests per team, month and kind. Only the Worker (service role) can write it,
 --     so a browser cannot reset its own limit. The manager can read their own count.
 --   * team_weekly_summaries keeps one summary per team and week. Questions and answers are not stored.
@@ -40,10 +41,10 @@ begin
       where e.team_id = new.team_id and e.active and e.id <> new.id;
     if v_count >= v_limit then
       if v_plan = 'pro' then
-        raise exception 'PRO_PLAN_EMPLOYEE_LIMIT: Team Pro supports up to 25 active employees. Upgrade to Team Unlimited for unlimited employees.'
+        raise exception 'PRO_PLAN_EMPLOYEE_LIMIT: Team Pro supports up to 25 active employees. Upgrade to Team Unlimited AI for unlimited employees.'
           using errcode = 'P0001';
       else
-        raise exception 'FREE_PLAN_EMPLOYEE_LIMIT: Free teams are limited to 5 active employees. Upgrade to Team Pro ($9/mo, up to 25) or Team Unlimited ($15/mo, unlimited).'
+        raise exception 'FREE_PLAN_EMPLOYEE_LIMIT: Free teams are limited to 5 active employees. Upgrade to Team Pro (up to 25) or Team Unlimited AI (unlimited).'
           using errcode = 'P0001';
       end if;
     end if;

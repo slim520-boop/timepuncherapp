@@ -218,8 +218,7 @@
 .team-ai-form textarea{background:#111;border:1px solid #3a3a3a;color:var(--ink);border-radius:8px;padding:10px 12px;width:100%;font:inherit;font-size:16px;resize:vertical;min-height:64px}
 .team-ai .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .team-pricing-grid{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
-.tp-dialog.team-pricing-dialog{width:min(960px,calc(100% - 24px))}
-.team-pricing-section .team-pricing-grid{grid-template-columns:repeat(2,1fr)}
-@media(max-width:560px){.team-pricing-section .team-pricing-grid{grid-template-columns:1fr}}
+.tp-dialog.team-pricing-dialog{width:min(720px,calc(100% - 24px))}
+.team-pricing-section .team-pricing-grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
 @media(max-width:560px){.team-ai-form{grid-template-columns:1fr}.team-ai-form .primary{width:100%}}
 .team-price-card ul{align-content:start}
