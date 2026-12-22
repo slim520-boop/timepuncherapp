@@ -586,6 +586,23 @@ async function cleanShiftImages(env) {
   return { erased };
 }
 
+// ---------------------------------------------------------------------------
+// Rampify visit and conversion tracking (v1.7.4). Every page carries the loader in its own <head>;
+// this adds the same loader to any HTML page served without it. The PIN kiosk page is left out,
+// because its address holds the kiosk token (Google Analytics is left out there too).
+// ---------------------------------------------------------------------------
+const RAMPIFY_LOADER = "<script>/* Rampify visit and conversion tracking */window.rampify=window.rampify||{q:[]};['trackConversion','ready'].forEach(function(m){window.rampify[m]=window.rampify[m]||function(){window.rampify.q.push([m,[].slice.call(arguments)])}});window.rampify.decorateUrl=window.rampify.decorateUrl||function(u){return u};(function(d){var re=/(access_token|refresh_token|provider_token)=/,n=0;function load(){var s=d.createElement('script');s.defer=true;s.src='https://www.rampify.dev/tracker.js';s.setAttribute('data-site-id','872250d4-54db-43de-a293-e84929f27034');d.head.appendChild(s)}if(!re.test(location.hash))return load();var t=setInterval(function(){if(!re.test(location.hash)){clearInterval(t);load()}else if(++n>120)clearInterval(t)},250)})(document)</script>";
+async function withRampify(req, res) {
+  if (req.method !== 'GET' || res.status !== 200) return res;
+  if (!(res.headers.get('content-type') || '').toLowerCase().startsWith('text/html')) return res;
+  if (/^\/team\/kiosk(\/|$)/.test(new URL(req.url).pathname)) return res;
+  const html = await res.text();
+  const i = html.indexOf('</head>');
+  const headers = new Headers(res.headers);
+  if (html.includes('rampify.dev/tracker.js') || i < 0) return new Response(html, { status: res.status, statusText: res.statusText, headers });
+  for (const h of ['etag', 'last-modified', 'content-length', 'content-md5']) headers.delete(h);
+  return new Response(html.slice(0, i) + RAMPIFY_LOADER + html.slice(i), { status: res.status, statusText: res.statusText, headers });
+}
 const NF = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found | TimePuncher</title><meta name="robots" content="noindex"><link rel="stylesheet" href="/style.css"></head><body><main class="shell" style="padding:64px 0"><h1>Page not found</h1><p><a href="/">Back to TimePuncher</a></p></main></body></html>';
 const REDIRECTS = { '/teams': '/team/', '/teams/': '/team/', '/privacy': '/privacy.html', '/privacy/': '/privacy.html', '/terms': '/terms.html', '/terms/': '/terms.html' };
 export default {
@@ -594,6 +611,17 @@ export default {
     const bad = done.find(x => x.status === 'rejected'); if (bad) throw bad.reason;
   },
   async fetch(req, env) {
+    // Pages are fetched whole (no 304) so a copy cached before the tracker was added is replaced.
+    let r = req;
+    const p = new URL(req.url).pathname;
+    if (req.method === 'GET' && (p.endsWith('/') || p.endsWith('.html') || !/\.[A-Za-z0-9]+$/.test(p)) && (req.headers.has('if-none-match') || req.headers.has('if-modified-since'))) {
+      const h = new Headers(req.headers); h.delete('if-none-match'); h.delete('if-modified-since');
+      r = new Request(req, { headers: h });
+    }
+    return withRampify(r, await route(r, env));
+  }
+};
+async function route(req, env) {
     const url = new URL(req.url);
     if (url.hostname === 'www.time-puncher.com') {
       return Response.redirect('https://time-puncher.com' + url.pathname + url.search, 301);
@@ -638,5 +666,4 @@ export default {
       }
     }
     return new Response(req.method === 'HEAD' ? null : NF, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
-  }
-};
+}
