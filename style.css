@@ -163,3 +163,11 @@ input:hover,select:hover{border-color:#707070}
 .intro-plans small{font-size:15px;font-weight:400;color:var(--muted)}
 @media(max-width:700px){.intro{padding:36px 0 32px}.intro-plans{grid-template-columns:1fr}.intro-cta a{width:100%}
 .intro-plans li{grid-template-columns:1fr auto;align-items:center}.intro-plans .amt{font-size:24px;grid-column:2;grid-row:1/3;text-align:right}}
+.intro-ai{border:1px solid #6b3aa8;background:#1a1224;border-radius:16px;padding:22px 24px;margin:26px 0 0;max-width:660px}
+.intro-ai h2{font-size:28px;line-height:1.15;font-weight:700;margin:0 0 8px;color:var(--purple-hi)}
+.intro-ai p{color:var(--ink);margin:0}
+.intro-ai ul{list-style:none;margin:16px 0;padding:0;display:grid;gap:8px}
+.intro-ai li{border-left:2px solid var(--purple);padding:2px 0 2px 12px;color:var(--muted);font-size:16px}
+.intro .intro-ai-note{font-size:15px;color:var(--muted)}
+.intro .intro-free{margin:26px 0 0}
+@media(max-width:700px){.intro-ai{padding:20px 18px}}
