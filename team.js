@@ -8,7 +8,7 @@ var TEAM_COLS='id,owner_id,name,plan,max_employees,overtime_threshold_hours,over
 var IMG_COLS='id,shift_id,uploaded_by,path,created_at,expires_at',IMG_MAX=5,IMG_BUCKET='shift-proof';
 var KIOSK_BASE='https://time-puncher.com/team/kiosk/?t=';
 var A=null,C=null,user=null;
-var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,images:[],imagesReady:false,history:[],historyAt:0,historyFrom:null,range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
+var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,images:[],imagesReady:false,history:[],historyAt:0,historyFrom:null,historyError:false,range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
 var tick=null,refreshTimer=null;
 var demo=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?new URLSearchParams(location.search).get('demo'):null;
 var PLAN_NOTE='Free up to 5 active employees · Team Pro $4.99/mo up to 25 · Team Unlimited AI $9.99/mo with no employee limit and an AI assistant';
@@ -133,8 +133,8 @@ async function loadHistory(){
       var r=await C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).gte('clock_in',from.toISOString()).order('clock_in',{ascending:false}).order('id').range(i*1000,i*1000+999);
       if(r.error)throw r.error;out=out.concat(r.data||[]);if((r.data||[]).length<1000)break;
     }
-    S.history=out;S.historyFrom=from;S.historyAt=Date.now();
-  }catch(e){}
+    S.history=out;S.historyFrom=from;S.historyAt=Date.now();S.historyError=false;
+  }catch(e){S.historyError=true}
 }
 // Images are an extra: if they cannot load, the rest of the dashboard still works.
 function setImages(r){S.imagesReady=!!(r&&!r.error);S.images=S.imagesReady&&r.data||[]}
@@ -223,7 +223,8 @@ function liveStrip(){
   }).join('')+'</div></section>';
 }
 
-var PLANS={pro:{name:'Team Pro',price:'$4.99'},ai:{name:'Team Unlimited AI',price:'$9.99'}};
+// 'unlimited' is no longer sold, but a team still on it keeps its paid features.
+var PLANS={pro:{name:'Team Pro',price:'$4.99'},unlimited:{name:'Team Unlimited',price:'$15'},ai:{name:'Team Unlimited AI',price:'$9.99'}};
 function planOf(){var p=S.team&&S.team.plan;return PLANS[p]?p:'free'}
 function hasBilling(){return !!(S.team&&S.team.stripe_customer_id)}
 function billingBannerHtml(){
@@ -450,11 +451,12 @@ function dismissAlert(k){try{localStorage.setItem(DISMISSED,JSON.stringify([k].c
 function span(h){return h<1?Math.max(1,Math.round(h*60))+' minute'+(Math.round(h*60)>1?'s':''):(Math.round(h*10)/10)+' hours'}
 function findAlerts(){
   var now=Date.now(),H=3600000,out=[],since=now-14*24*H,byEmp={},days={},team={};
-  function add(key,e,text,shift,at,day){out.push({key:key,employee_id:e,text:text,shift:shift||null,at:at,day:day||null})}
+  // at: when it happened. live: hours so far, for shifts that are open now (listed first).
+  function add(key,e,text,shift,at,day,live){out.push({key:key,employee_id:e,text:text,shift:shift||null,at:at,day:day||null,live:live||0})}
   S.open.forEach(function(s){
-    var h=(now-new Date(s.clock_in))/H,br=s.break_started_at?(now-new Date(s.break_started_at))/H:0;
-    if(h>=12)add('open:'+s.id,s.employee_id,'has been clocked in for '+Math.floor(h)+' hours, since '+fmtDateTime(s.clock_in)+'. Possible missed clock-out.',s,now+h);
-    else if(br>=2)add('break:'+s.break_started_at+s.id,s.employee_id,'has been on break for '+span(br)+'. Possible missed end of break.',s,now+br);
+    var t=new Date(s.clock_in).getTime(),h=(now-t)/H,br=s.break_started_at?(now-new Date(s.break_started_at))/H:0;
+    if(h>=12)add('open:'+s.id,s.employee_id,'has been clocked in for '+Math.floor(h)+' hours, since '+fmtDateTime(s.clock_in)+'. Possible missed clock-out.',s,t,null,h);
+    else if(br>=2)add('break:'+s.break_started_at+s.id,s.employee_id,'has been on break for '+span(br)+'. Possible missed end of break.',s,t,null,br);
   });
   S.history.forEach(function(s){
     var t=new Date(s.clock_in).getTime(),d=ymd(new Date(s.clock_in));
@@ -467,8 +469,10 @@ function findAlerts(){
   });
   Object.keys(byEmp).forEach(function(id){
     var l=byEmp[id].slice().sort(function(a,b){return new Date(a.clock_in)-new Date(b.clock_in)});
-    for(var i=1;i<l.length;i++){var a=l[i-1],b=l[i];
-      if(a.clock_out&&new Date(b.clock_in)<new Date(a.clock_out)&&!(a.approved&&b.approved))add('over:'+a.id+b.id+a.clock_out+b.clock_in,id,'has two shifts that overlap on '+fmtDate(b.clock_in)+'.',b,new Date(b.clock_in).getTime())}
+    // Compare with every earlier shift, not only the one before: a long shift can reach past the next one. One alert per shift.
+    for(var i=1;i<l.length;i++)for(var j=i-1;j>=0;j--){var a=l[j],b=l[i],t=new Date(b.clock_in).getTime();
+      if(t>=(a.clock_out?new Date(a.clock_out).getTime():now)||(a.approved&&b.approved))continue;
+      add('over:'+a.id+b.id+a.clock_out+b.clock_in,id,a.clock_out?'has two shifts that overlap on '+fmtDate(b.clock_in)+'.':'has a shift on '+fmtDate(b.clock_in)+' that overlaps one still open since '+fmtDateTime(a.clock_in)+'.',a.clock_out?b:a,t);break}
   });
   // Worked this weekday three weeks running, but no punches this time (and the team did work that day).
   if(S.historyFrom)S.employees.forEach(function(e){
@@ -477,13 +481,15 @@ function findAlerts(){
       if(team[k]&&!mine[k]&&[7,14,21].every(function(w){return mine[ymd(addDays(d,-w))]}))add('none:'+e.id+k,e.id,'has no punches on '+fmtDate(d)+', a day they usually work.',null,d.getTime(),k)}
   });
   var gone=dismissed();
-  return out.filter(function(a){return gone.indexOf(a.key)<0}).sort(function(a,b){return b.at-a.at});
+  return out.filter(function(a){return gone.indexOf(a.key)<0}).sort(function(a,b){return b.live-a.live||b.at-a.at});
 }
+function drawAlerts(){var el=$('[data-alerts]',app);if(el)el.outerHTML=alertsPanel()}
 function alertsPanel(){
-  if(!S.history.length&&!S.open.length)return '';
+  if(!S.history.length&&!S.open.length&&!S.historyError)return '';
   var l=findAlerts(),max=6;
-  var head='<section class="team-panel"><div class="team-panel-head"><h2>Possible missed punches</h2><span class="form-note">Last 14 days</span></div>';
-  if(!l.length)return head+'<p class="team-empty">Nothing to check. Every shift looks normal.</p></section>';
+  var head='<section class="team-panel" data-alerts><div class="team-panel-head"><h2>Possible missed punches</h2><span class="form-note">Last 14 days</span></div>'+
+    (S.historyError?'<div class="team-billing-banner is-warn" role="alert"><div><strong>Recent shifts could not be loaded.</strong> Some missed punches may not show here.</div><button class="secondary" type="button" data-act="retry-history">Try again</button></div>':'');
+  if(!l.length)return S.historyError?head+'</section>':head+'<p class="team-empty">Nothing to check. Every shift looks normal.</p></section>';
   return head+'<ul class="team-alerts">'+l.slice(0,max).map(function(a){
     return '<li><p><strong>'+esc(empName(a.employee_id))+'</strong> '+esc(a.text)+'</p><div class="team-alert-btns"><button class="secondary small" type="button" data-fix="'+esc(a.key)+'">'+(a.shift?'Fix shift':'Add shift')+'</button><button class="link-btn" type="button" data-dismiss="'+esc(a.key)+'">Dismiss</button></div></li>'}).join('')+'</ul>'+
     (l.length>max?'<p class="form-note">And '+(l.length-max)+' more. They appear here as you clear these.</p>':'')+'</section>';
@@ -495,29 +501,51 @@ function plain(t){return String(t==null?'':t).replace(/\s+/g,' ').trim()}
 function weekLabel(mon){var o={month:'short',day:'numeric'};return mon.toLocaleDateString('en-US',o)+' to '+addDays(mon,6).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}
 function shiftsIn(mon){var a=mon.getTime(),b=addDays(mon,7).getTime();return S.history.filter(function(s){var t=new Date(s.clock_in).getTime();return t>=a&&t<b})}
 function totalsLine(p){return hrs(p.sum.total)+' total hours, '+hrs(p.sum.reg)+' regular, '+hrs(p.sum.ot)+' overtime, '+money(p.sum.gross)+' estimated gross pay'}
-function weekFacts(mon,rates){
+// Joins as many lines as fit in max characters and says how many were left out.
+function fitLines(lines,max,what){
+  var out='',n=0;max-=60;
+  while(n<lines.length&&out.length+lines[n].length+1<=max)out+='\n'+lines[n++];
+  return out+(n<lines.length?'\n('+(lines.length-n)+' more '+what+' left out)':'');
+}
+function weekFacts(mon,rates,max){
   var p=payroll(S.team,S.employees,shiftsIn(mon)),out='Week of '+weekLabel(mon)+(addDays(mon,7)>new Date()?' (this week, not finished)':'')+': '+totalsLine(p);
-  p.rows.filter(function(r){return r.shifts}).forEach(function(r){out+='\n- '+plain(r.emp.display_name)+': '+r.shifts+' shift'+(r.shifts===1?'':'s')+', '+hrs(r.total)+' hours, '+hrs(r.ot)+' overtime, '+money(r.gross)+' gross'+(rates?', '+money(r.rate)+' an hour':'')});
-  return out;
+  var rows=p.rows.filter(function(r){return r.shifts});
+  // If a large team does not fit, keep the people with the most hours. The totals above always cover everyone.
+  if(max)rows.sort(function(a,b){return b.total-a.total});
+  var lines=rows.map(function(r){return '- '+plain(r.emp.display_name)+': '+r.shifts+' shift'+(r.shifts===1?'':'s')+', '+hrs(r.total)+' hours, '+hrs(r.ot)+' overtime, '+money(r.gross)+' gross'+(rates?', '+money(r.rate)+' an hour':'')});
+  return out+fitLines(lines,max?max-out.length:Infinity,'employees, already counted in the totals,');
 }
 function commonFacts(){
   return 'Team: '+plain(S.team.name)+'\nActive employees: '+S.employees.filter(function(e){return e.active}).length+'\nOvertime rule in use: hours over '+num(S.team.overtime_threshold_hours)+' in a Monday to Sunday week are paid at '+num(S.team.overtime_multiplier)+' times the hourly rate';
 }
-function openFacts(){return S.open.length?'Clocked in now:\n'+S.open.map(function(s){return '- '+plain(empName(s.employee_id))+' since '+fmtDateTime(s.clock_in)+(s.break_started_at?', on break since '+fmtTime(s.break_started_at):'')}).join('\n'):'Nobody is clocked in now.'}
-function alertFacts(){var l=findAlerts().slice(0,20);return l.length?'Possible missed punches:\n'+l.map(function(a){return '- '+plain(empName(a.employee_id))+' '+a.text}).join('\n'):'Possible missed punches: none found.'}
+function openFacts(){return S.open.length?'Clocked in now: '+S.open.length+fitLines(S.open.map(function(s){return '- '+plain(empName(s.employee_id))+' since '+fmtDateTime(s.clock_in)+(s.break_started_at?', on break since '+fmtTime(s.break_started_at):'')}),6000,'people'):'Nobody is clocked in now.'}
+// With a week, only what happened in that week.
+function alertFacts(mon){
+  var l=findAlerts(),head='Possible missed punches'+(mon?' in that week':'');
+  if(mon){var from=mon.getTime(),to=addDays(mon,7).getTime();l=l.filter(function(a){return a.at>=from&&a.at<to})}
+  l=l.slice(0,20);
+  if(!l.length)return head+(S.historyError?': could not be checked.':': none found.');
+  return head+':\n'+l.map(function(a){return '- '+plain(empName(a.employee_id))+' '+a.text}).join('\n');
+}
+var HISTORY_WARNING='Recent shifts could not be loaded just now, so the figures here may be missing shifts or out of date. Say so in the answer.';
 function unapproved(list){return list.filter(function(s){return s.clock_out&&!s.approved}).length}
 function summaryFacts(mon){
-  var prev=addDays(mon,-7),sh=shiftsIn(mon),thisWeek=addDays(mon,7)>new Date(),out=[commonFacts(),weekFacts(mon,false)];
+  var prev=addDays(mon,-7),sh=shiftsIn(mon),thisWeek=addDays(mon,7)>new Date(),out=[];
   if(shiftsIn(prev).length)out.push('The week before: '+totalsLine(payroll(S.team,S.employees,shiftsIn(prev))));
   out.push('Finished shifts not approved yet this week: '+unapproved(sh)+' of '+sh.filter(function(s){return s.clock_out}).length);
   if(thisWeek)out.push(openFacts());
-  out.push(alertFacts());return out.join('\n\n');
+  out.push(alertFacts(mon));
+  if(S.historyError)out.push(HISTORY_WARNING);
+  // The Worker accepts up to 30,000 characters. The list of employees gets whatever room is left.
+  var rest=out.join('\n\n'),top=commonFacts();
+  return [top,weekFacts(mon,false,28000-top.length-rest.length),rest].join('\n\n');
 }
 function askFacts(){
   var mon=startOfWeek(new Date()),base=[commonFacts(),openFacts(),alertFacts()],weeks=[],shifts=[];
+  if(S.historyError)base.push(HISTORY_WARNING);
   for(var i=0;i<5;i++){var w=addDays(mon,-7*i);if(shiftsIn(w).length)weeks.push(weekFacts(w,i===0))}
   var idle=S.employees.filter(function(e){return e.active&&!shiftsIn(mon).some(function(s){return s.employee_id===e.id&&s.clock_out})});
-  if(idle.length)base.push('No finished shifts yet this week: '+idle.map(function(e){return plain(e.display_name)+' ('+money(num(e.hourly_rate))+' an hour)'}).join(', '));
+  if(idle.length&&!S.historyError)base.push('No finished shifts yet this week: '+idle.map(function(e){return plain(e.display_name)+' ('+money(num(e.hourly_rate))+' an hour)'}).join(', '));
   S.history.filter(function(s){return s.clock_out&&new Date(s.clock_in)>=addDays(mon,-7)}).forEach(function(s){
     shifts.push('- '+plain(empName(s.employee_id))+', '+fmtDate(s.clock_in)+', '+fmtTime(s.clock_in)+' to '+fmtTime(s.clock_out)+', break '+(s.break_minutes||0)+' min, '+hrs(shiftHours(s))+' hours, '+(s.approved?'approved':'not approved'))});
   // Newest first. Drop the oldest detail if a large team would not fit.
@@ -589,7 +617,7 @@ function drawLeft(){if(planOf()==='ai'&&ai.left!==null)$('[data-left]',ai.el).te
 function drawSummary(){
   var el=ai.el,k=ymd(ai.week),x=ai.saved[k],now=k===ymd(startOfWeek(new Date())),any=shiftsIn(ai.week).length;
   $$('[data-week]',el).forEach(function(b){var on=(b.getAttribute('data-week')==='this')===now;b.className=(on?'primary':'secondary')+' small';b.setAttribute('aria-pressed',on)});
-  $('[data-sum]',el).innerHTML=x?rich(x.summary)+'<p class="form-note">Written '+esc(fmtDateTime(x.created_at))+'</p>':'<p class="team-empty">'+(any?'No summary yet for '+esc(weekLabel(ai.week))+'.':'No shifts in the week of '+esc(weekLabel(ai.week))+'.')+'</p>';
+  $('[data-sum]',el).innerHTML=x?rich(x.summary)+'<p class="form-note">Written '+esc(fmtDateTime(x.created_at))+'</p>':'<p class="team-empty">'+(any?'No summary yet for '+esc(weekLabel(ai.week))+'.':S.historyError?'Recent shifts could not be loaded, so this week cannot be shown yet.':'No shifts in the week of '+esc(weekLabel(ai.week))+'.')+'</p>';
   var w=$('[data-write]',el);w.hidden=!any;w.disabled=!!ai.writing;w.textContent=ai.writing?'Writing…':x?'Write it again':'Write summary';
 }
 async function writeSummary(){
@@ -780,6 +808,7 @@ function bindCommon(){
       if(act==='pro'){var pd=$('#pro-dialog');if(pd)pd.showModal();return}
       if(act==='close-pro'){$('#pro-dialog').close();return}
       if(act==='billing-portal'){return openBilling(b,'portal')}
+      if(act==='retry-history'){b.disabled=true;S.historyAt=0;return reload(true)}
       if(act==='add-emp')return empDialog(null);
       if(act==='add-shift')return shiftDialog(null);
       if(act==='csv')return exportCsv();
@@ -805,7 +834,13 @@ function bindCommon(){
       var te=b.getAttribute('data-toggle-emp');if(te){var emp=S.employees.filter(function(x){return x.id===te})[0];if(demo)return flash('Preview mode: changes are not saved.');
         var tr=await C.from('team_employees').update({active:!emp.active}).eq('id',emp.id);if(tr.error)throw tr.error;await reload();flash(emp.active?'Employee deactivated.':'Employee reactivated.');return}
       var es=b.getAttribute('data-edit-shift');if(es)return shiftDialog(S.shifts.filter(function(x){return x.id===es})[0]);
-      var fx=b.getAttribute('data-fix');if(fx){var al=findAlerts().filter(function(x){return x.key===fx})[0];if(al)return al.shift?shiftDialog(al.shift):shiftDialog(null,{employee_id:al.employee_id,day:al.day});return}
+      var fx=b.getAttribute('data-fix');if(fx){var al=findAlerts().filter(function(x){return x.key===fx})[0];if(!al)return;
+        if(!al.shift)return shiftDialog(null,{employee_id:al.employee_id,day:al.day});
+        if(demo)return shiftDialog(al.shift);
+        // The alert can come from a copy up to 15 minutes old. Edit the current shift, so a newer punch is not overwritten.
+        b.disabled=true;var cur=await C.from('team_shifts').select(SHIFT_COLS).eq('id',al.shift.id).maybeSingle();if(cur.error)throw cur.error;b.disabled=false;
+        if(!cur.data){await reload();return flash('That shift was deleted.',true)}
+        return shiftDialog(cur.data)}
       var ds=b.getAttribute('data-dismiss');if(ds){dismissAlert(ds);return render()}
       var im=b.getAttribute('data-images');if(im)return imagesDialog((S.view==='employee'||demo==='employee'?S.empShifts:S.shifts).filter(function(x){return x.id===im})[0]);
       var rg=b.getAttribute('data-range');if(rg){if(rg!=='custom')setRange(rg);else S.range='custom';
@@ -818,7 +853,9 @@ function bindCommon(){
   };
   app.onchange=async function(ev){
     var t=ev.target;
-    if(t.hasAttribute('data-approve')){if(demo)return;var r=await C.from('team_shifts').update({approved:t.checked}).eq('id',t.getAttribute('data-approve'));if(r.error){flash(errText(r.error),true);t.checked=!t.checked}return}
+    if(t.hasAttribute('data-approve')){if(demo)return;var on=t.checked,sid=t.getAttribute('data-approve'),r=await C.from('team_shifts').update({approved:on}).eq('id',sid);
+      if(r.error){flash(errText(r.error),true);t.checked=!on;return}
+      [S.shifts,S.history,S.open].forEach(function(l){l.forEach(function(s){if(s.id===sid)s.approved=on})});drawAlerts();return}
     if(t.hasAttribute('data-from')||t.hasAttribute('data-to')){
       var f=parseYmd($('[data-from]',app).value),to=parseYmd($('[data-to]',app).value);if(!f||!to)return;if(to<f){var x=f;f=to;to=x}
       S.from=f;S.to=to;S.range='custom';
@@ -840,7 +877,7 @@ function boot(){
     var uid=st.user?st.user.id:null;
     user=st.user||null;
     if(uid===lastUid)return;lastUid=uid;
-    S.team=null;S.memberships=[];S.history=[];S.historyAt=0;ai=null;S.view=null;S.forceManagerSetup=false;S.msg='';
+    S.team=null;S.memberships=[];S.history=[];S.historyAt=0;S.historyFrom=null;S.historyError=false;ai=null;S.view=null;S.forceManagerSetup=false;S.msg='';
     if(!user){render();return}
     app.innerHTML='<p class="notice">Loading your team…</p>';
     reload();
