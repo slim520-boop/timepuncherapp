@@ -60,6 +60,7 @@ async function subscribe(req, env) {
 // Secrets (Worker secrets, never in site files): STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
 // SUPABASE_SERVICE_ROLE_KEY, ANTHROPIC_API_KEY, optional SUPABASE_URL.
 // STRIPE_PRO_499 and STRIPE_AI_999 are plain variables holding Stripe price ids, which are not secret.
+// STRIPE_PRICE_PRO and STRIPE_PRICE_UNLIMITED hold the old $9 and $15 prices. Keep them set, so a subscription on an old price keeps its plan.
 // ---------------------------------------------------------------------------
 const SITE = 'https://time-puncher.com';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -110,12 +111,14 @@ async function authOwner(req, env, teamId) {
   return { user, team };
 }
 
+// branding_settings on Checkout needs this API version; the account default may be older.
+const STRIPE_VERSION = '2025-09-30.clover';
 async function stripePost(env, path, params) {
   const body = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) body.append(k, String(v));
   const r = await fetch('https://api.stripe.com/v1/' + path, {
     method: 'POST',
-    headers: { authorization: 'Bearer ' + env.STRIPE_SECRET_KEY, 'content-type': 'application/x-www-form-urlencoded' },
+    headers: { authorization: 'Bearer ' + env.STRIPE_SECRET_KEY, 'content-type': 'application/x-www-form-urlencoded', 'stripe-version': STRIPE_VERSION },
     body: body.toString()
   });
   let data = null;
@@ -247,7 +250,9 @@ function subPeriodEnd(sub) {
 function tierForPrice(env, priceId, fallbackTier) {
   if (priceId && env.STRIPE_AI_999 && priceId === env.STRIPE_AI_999) return 'ai';
   if (priceId && env.STRIPE_PRO_499 && priceId === env.STRIPE_PRO_499) return 'pro';
-  return fallbackTier === 'ai' ? 'ai' : 'pro';
+  if (priceId && env.STRIPE_PRICE_UNLIMITED && priceId === env.STRIPE_PRICE_UNLIMITED) return 'unlimited';
+  if (priceId && env.STRIPE_PRICE_PRO && priceId === env.STRIPE_PRICE_PRO) return 'pro';
+  return ['ai', 'unlimited'].includes(fallbackTier) ? fallbackTier : 'pro';
 }
 function invoiceSubscriptionId(inv) {
   if (!inv) return null;
@@ -509,6 +514,10 @@ async function aiStart(req, env, plans, planError) {
   return { body, team: a.team, data, today };
 }
 
+async function aiRefund(env, team, kind) {
+  try { await aiRpc(env, 'ai_refund', { p_team_id: team.id, p_kind: kind }); } catch (e) { console.error('ai_refund', e && e.message); }
+}
+
 // Takes one request from the monthly allowance, runs it, and gives it back if it fails.
 async function aiRun(env, team, kind, system, messages) {
   let left;
@@ -517,7 +526,7 @@ async function aiRun(env, team, kind, system, messages) {
   if (left < 0) return { error: json({ error: kind === 'ask' ? 'You have used all ' + AI_LIMITS.ask + ' questions for this month. Your limit resets on the 1st.' : 'You have written ' + AI_LIMITS.summary + ' summaries this month. Your limit resets on the 1st.', left: 0 }, 429) };
   const text = await askClaude(env, system, messages);
   if (text === null) {
-    try { await aiRpc(env, 'ai_refund', { p_team_id: team.id, p_kind: kind }); } catch (e) { console.error('ai_refund', e && e.message); }
+    await aiRefund(env, team, kind);
     return { error: json({ error: AI_BUSY }, 502) };
   }
   return { text, left };
@@ -539,7 +548,7 @@ async function aiAsk(req, env) {
 }
 
 async function aiSummary(req, env) {
-  const a = await aiStart(req, env, ['pro', 'ai'], 'Weekly summaries are part of the paid team plans.');
+  const a = await aiStart(req, env, ['pro', 'unlimited', 'ai'], 'Weekly summaries are part of the paid team plans.');
   if (a.error) return a.error;
   const week = String(a.body.week_start || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(week) || isNaN(Date.parse(week))) return json({ error: 'Choose a week.' }, 400);
@@ -547,10 +556,16 @@ async function aiSummary(req, env) {
   const out = await aiRun(env, a.team, 'summary', summaryPrompt(a.today, a.data), [{ role: 'user', content: 'Write the summary for the week in team_data.' }]);
   if (out.error) return out.error;
   const row = { team_id: a.team.id, week_start: week, summary: out.text.slice(0, 8000), created_at: new Date().toISOString() };
+  let saved = false;
   try {
     const r = await fetch(sbUrl(env) + '/rest/v1/team_weekly_summaries?on_conflict=team_id,week_start', { method: 'POST', headers: Object.assign(sbHeaders(env), { prefer: 'resolution=merge-duplicates,return=minimal' }), body: JSON.stringify(row) });
+    saved = r.ok;
     if (!r.ok) console.error('summary save', r.status);
   } catch (e) { console.error('summary save', e && e.name); }
+  if (!saved) {
+    await aiRefund(env, a.team, 'summary');
+    return json({ error: 'The summary could not be saved. Try again in a minute. This did not count toward your monthly limit.' }, 502);
+  }
   return json({ summary: row.summary, created_at: row.created_at, left: out.left }, 200);
 }
 
