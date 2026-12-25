@@ -1,45 +1,54 @@
 name = "timepuncher"
-compatibility_date = "2025-04-01"
+main = "worker.js"
+compatibility_date = "2026-12-01"
 
-[assets]
-directory = "./dist"
-html_handling = "auto-trailing-slash"
+# Secrets (ANTHROPIC_API_KEY, STRIPE_*, SUPABASE_SERVICE_ROLE_KEY) are set on the Worker in Cloudflare and
+# are kept by every deploy. The custom domain is set there too.
 
-# Publish only website assets. Normalize legacy links before upload.
+# Copies only the website's own files to dist/, then checks that every sitemap address has its page.
 [build]
 command = '''
 node <<'NODE'
 const fs = require('node:fs');
 const path = require('node:path');
-const origin = 'https://time-puncher.com';
-fs.mkdirSync('dist', {recursive:true});
-function publish(file) {
-  const out = path.join('dist', file);
-  if (fs.statSync(file).isDirectory()) {
-    for (const entry of fs.readdirSync(file)) publish(path.join(file, entry));
-    return;
-  }
-  fs.mkdirSync(path.dirname(out), {recursive:true});
-  if (/\.(png|ico)$/.test(file)) return fs.copyFileSync(file, out);
-  const content = fs.readFileSync(file, 'utf8')
-    .replaceAll('timepuncher-app.netlify.app', 'time-puncher.com')
-    .replaceAll(origin + '/privacy.html', origin + '/privacy')
-    .replaceAll('timepuncher-v1.2.0', 'timepuncher-v1.2.1');
-  fs.writeFileSync(out, content);
-}
+const origin = 'https://time-puncher.com/';
+const skip = ['worker.js'];
+fs.rmSync('dist', {recursive:true, force:true});
+fs.mkdirSync('dist');
 for (const file of fs.readdirSync('.')) {
-  if (['tools','guides'].includes(file) || /\.(html|js|css|png|ico|webmanifest|xml|txt)$/.test(file)) publish(file);
+  if (skip.includes(file)) continue;
+  if (['account','fonts','guides','team','thanks','tools','vendor'].includes(file) || /\.(html|js|css|png|ico|webmanifest|xml|txt)$/.test(file))
+    fs.cpSync(file, path.join('dist', file), {recursive:true, filter: src => src !== path.join('tools', 'games')});
 }
-const sitemap = fs.readFileSync('dist/sitemap.xml','utf8');
-const urls = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
+const urls = [...fs.readFileSync('dist/sitemap.xml','utf8').matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
 if (!urls.length) throw Error('Empty sitemap');
 for (const url of urls) {
-  if (!url.startsWith(origin + '/')) throw Error('Wrong domain: ' + url);
-  const route = url.slice(origin.length + 1);
-  const file = route === 'privacy' ? 'privacy.html' : route + 'index.html';
-  const html = fs.readFileSync(path.join('dist', file), 'utf8');
+  if (!url.startsWith(origin)) throw Error('Wrong domain: ' + url);
+  const route = url.slice(origin.length);
+  const html = fs.readFileSync(path.join('dist', route.endsWith('.html') ? route : route + 'index.html'), 'utf8');
   if (!html.includes('rel="canonical" href="' + url + '"')) throw Error('Canonical mismatch: ' + url);
 }
 console.log('Validated canonical URLs:', urls.length);
 NODE
 '''
+
+# worker.js answers every request and reads pages from ASSETS itself.
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+html_handling = "none"
+not_found_handling = "none"
+run_worker_first = true
+
+[vars]
+STRIPE_PRO_499 = "price_1UpQrjDWSu2xzY5IASBuoRJZ"
+
+[[kv_namespaces]]
+binding = "NEWSLETTER"
+id = "47128ca37cae4679a78e11867a7cfc13"
+
+[triggers]
+crons = ["17 * * * *"]
+
+# Pull request previews show the pages only. They have no secrets, so sign-in works but billing and AI do not.
+[previews]

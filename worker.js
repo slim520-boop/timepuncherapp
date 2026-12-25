@@ -56,11 +56,11 @@ async function subscribe(req, env) {
   return json({ ok: true }, 200);
 }
 // ---------------------------------------------------------------------------
-// TimePuncher v1.4.19 billing (Stripe subscriptions for Team Pro and Team Unlimited AI)
+// TimePuncher v1.4.19 billing (one Stripe subscription, Pro Unlimited)
 // Secrets (Worker secrets, never in site files): STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
 // SUPABASE_SERVICE_ROLE_KEY, ANTHROPIC_API_KEY, optional SUPABASE_URL.
-// STRIPE_PRO_499 and STRIPE_AI_999 are plain variables holding Stripe price ids, which are not secret.
-// STRIPE_PRICE_PRO and STRIPE_PRICE_UNLIMITED hold the old $9 and $15 prices. Keep them set, so a subscription on an old price keeps its plan.
+// STRIPE_PRO_499 is a plain variable holding the $4.99 Stripe price id, which is not secret.
+// Every paid subscription, whatever its price, gives the team plan 'ai': no employee limit and all paid features.
 // ---------------------------------------------------------------------------
 const SITE = 'https://time-puncher.com';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -149,11 +149,9 @@ async function billingCheckout(req, env) {
   if (!billingConfigured(env)) return json({ error: 'Billing is not configured yet.' }, 503);
   const body = await readJson(req);
   if (!body) return json({ error: 'Bad request.' }, 400);
-  const tier = ['pro', 'ai'].includes(body.tier) ? body.tier : null;
-  if (!tier) return json({ error: 'Choose a team plan.' }, 400);
   const a = await authOwner(req, env, body.team_id);
   if (a.error) return a.error;
-  const priceId = tier === 'ai' ? env.STRIPE_AI_999 : env.STRIPE_PRO_499;
+  const priceId = env.STRIPE_PRO_499;
   if (!priceId) return json({ error: 'Billing is not configured yet.' }, 503);
   const team = a.team;
   // Already subscribed: send to the Billing Portal so they can switch plans without a duplicate subscription.
@@ -167,10 +165,10 @@ async function billingCheckout(req, env) {
     client_reference_id: team.id,
     'metadata[team_id]': team.id,
     'metadata[owner_id]': a.user.id,
-    'metadata[tier]': tier,
+    'metadata[tier]': 'ai',
     'subscription_data[metadata][team_id]': team.id,
     'subscription_data[metadata][owner_id]': a.user.id,
-    'subscription_data[metadata][tier]': tier,
+    'subscription_data[metadata][tier]': 'ai',
     allow_promotion_codes: 'true',
     'branding_settings[display_name]': 'TimePuncher',
     success_url: SITE + '/team/?billing=success',
@@ -237,22 +235,11 @@ async function sbPatchTeam(env, teamId, patch) {
   if (!r.ok) throw new Error('supabase_patch_' + r.status);
 }
 function idOf(x) { return !x ? null : typeof x === 'string' ? x : x.id || null; }
-function subPriceId(sub) {
-  const item = sub && sub.items && Array.isArray(sub.items.data) ? sub.items.data[0] : null;
-  return item && item.price ? idOf(item.price) : null;
-}
 function subPeriodEnd(sub) {
   if (!sub) return null;
   let ts = sub.current_period_end;
   if (!ts && sub.items && Array.isArray(sub.items.data) && sub.items.data[0]) ts = sub.items.data[0].current_period_end;
   return ts ? new Date(ts * 1000).toISOString() : null;
-}
-function tierForPrice(env, priceId, fallbackTier) {
-  if (priceId && env.STRIPE_AI_999 && priceId === env.STRIPE_AI_999) return 'ai';
-  if (priceId && env.STRIPE_PRO_499 && priceId === env.STRIPE_PRO_499) return 'pro';
-  if (priceId && env.STRIPE_PRICE_UNLIMITED && priceId === env.STRIPE_PRICE_UNLIMITED) return 'unlimited';
-  if (priceId && env.STRIPE_PRICE_PRO && priceId === env.STRIPE_PRICE_PRO) return 'pro';
-  return ['ai', 'unlimited'].includes(fallbackTier) ? fallbackTier : 'pro';
 }
 function invoiceSubscriptionId(inv) {
   if (!inv) return null;
@@ -272,14 +259,13 @@ async function applySubscription(env, sub, team, deleted) {
   const cpe = subPeriodEnd(sub);
   if (cpe) patch.current_period_end = cpe;
   if (!deleted && (status === 'active' || status === 'trialing')) {
-    const tier = tierForPrice(env, subPriceId(sub), sub.metadata && sub.metadata.tier);
-    patch.plan = tier;
-    patch.max_employees = tier === 'pro' ? 25 : null;
+    patch.plan = 'ai';
+    patch.max_employees = null;
   } else if (!deleted && status === 'past_due') {
     // Keep the current paid plan while Stripe retries the payment.
   } else if (deleted || status === 'canceled' || status === 'unpaid' || status === 'incomplete_expired') {
     patch.plan = 'free';
-    patch.max_employees = 5;
+    patch.max_employees = 10;
   }
   // 'incomplete' / 'paused': record status only.
   await sbPatchTeam(env, team.id, patch);
@@ -308,7 +294,6 @@ async function billingWebhook(req, env) {
       if (subId && env.STRIPE_SECRET_KEY) {
         const s = await stripeGet(env, 'subscriptions/' + encodeURIComponent(subId));
         if (!s.ok || !s.data) return json({ error: 'stripe_fetch_failed' }, 502);
-        if (!s.data.metadata || !s.data.metadata.tier) s.data.metadata = Object.assign({}, s.data.metadata, { tier: obj.metadata && obj.metadata.tier });
         await applySubscription(env, s.data, team, false);
       } else {
         await sbPatchTeam(env, team.id, { stripe_customer_id: idOf(obj.customer) || team.stripe_customer_id, stripe_subscription_id: subId || team.stripe_subscription_id });
@@ -428,10 +413,11 @@ async function sharedLinkPage(env, url) {
 }
 
 // ---------------------------------------------------------------------------
-// AI assistant (v1.6.0). Weekly summaries: Pro and up. Questions: Team Unlimited AI.
+// AI assistant (v1.6.0). Weekly summaries and questions both come with Pro Unlimited.
 // The dashboard works out hours and pay and sends finished figures, so the model explains numbers
 // instead of calculating them. Questions and answers are not stored; weekly summaries are.
 // ---------------------------------------------------------------------------
+const PAID_PLANS = ['pro', 'unlimited', 'ai'];
 const AI_MODEL = 'claude-haiku-5-5';
 const AI_LIMITS = { ask: 300, summary: 10 };
 const AI_MAX = { question: 2000, answer: 8000, turns: 12, data: 30000 };
@@ -533,7 +519,7 @@ async function aiRun(env, team, kind, system, messages) {
 }
 
 async function aiAsk(req, env) {
-  const a = await aiStart(req, env, ['ai'], 'Questions are part of Team Unlimited AI.');
+  const a = await aiStart(req, env, PAID_PLANS, 'Questions are part of Pro Unlimited.');
   if (a.error) return a.error;
   let msgs = (Array.isArray(a.body.messages) ? a.body.messages : [])
     .filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
@@ -548,7 +534,7 @@ async function aiAsk(req, env) {
 }
 
 async function aiSummary(req, env) {
-  const a = await aiStart(req, env, ['pro', 'unlimited', 'ai'], 'Weekly summaries are part of the paid team plans.');
+  const a = await aiStart(req, env, PAID_PLANS, 'Weekly summaries are part of Pro Unlimited.');
   if (a.error) return a.error;
   const week = String(a.body.week_start || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(week) || isNaN(Date.parse(week))) return json({ error: 'Choose a week.' }, 400);

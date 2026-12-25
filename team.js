@@ -11,7 +11,7 @@ var A=null,C=null,user=null;
 var S={team:null,employees:[],shifts:[],open:[],memberships:[],pinSecurity:null,images:[],imagesReady:false,history:[],historyAt:0,historyFrom:null,historyError:false,schedWeek:null,sched:null,nowSched:[],requests:[],locs:[],payItems:null,openRun:null,gpsOpen:false,my:null,myPay:[],range:'week',from:null,to:null,editShift:null,adding:false,view:null,msg:'',msgBad:false,signedTab:'signin',authMsg:'',authBad:false,showJoin:false};
 var tick=null,refreshTimer=null;
 var demo=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?new URLSearchParams(location.search).get('demo'):null;
-var PLAN_NOTE='Free up to 5 active employees · Team Pro $4.99/mo up to 25 · Team Unlimited AI $9.99/mo with no employee limit and an AI assistant';
+var FREE_LIMIT=10,PLAN_NOTE='Free up to 10 active employees · Pro Unlimited $4.99/mo with AI and no employee limit';
 var billingNotice=null;
 (function(){try{var u=new URL(location.href),b=u.searchParams.get('billing');if(b==='success'||b==='cancel'){billingNotice=b;u.searchParams.delete('billing');history.replaceState(null,'',u.pathname+(u.searchParams.toString()?'?'+u.searchParams.toString():'')+u.hash)}}catch(e){}})();
 
@@ -31,8 +31,7 @@ function toLocalInput(t){if(!t)return '';var d=new Date(t);return ymd(d)+'T'+pad
 function fromLocalInput(v){if(!v)return null;var d=new Date(v);return isNaN(d)?null:d.toISOString()}
 function elapsed(from,minusMs){var s=Math.max(0,Math.floor((Date.now()-new Date(from).getTime()-(minusMs||0))/1000));return Math.floor(s/3600)+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60)}
 function errText(e){var m=(e&&e.message)||String(e||'Something went wrong');
-  if(/PRO_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Team Pro supports up to 25 active employees. Upgrade to Team Unlimited AI ($9.99/mo) for unlimited employees.';
-  if(/FREE_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Free teams are limited to 5 active employees. Upgrade to add more: Team Pro is $4.99/mo for up to 25 employees, or Team Unlimited AI is $9.99/mo for unlimited employees. Use the Upgrade button at the top of your dashboard.';
+  if(/FREE_PLAN_EMPLOYEE_LIMIT/.test(m))return 'Free teams are limited to '+FREE_LIMIT+' active employees. Upgrade to Pro Unlimited ($4.99/mo) for any number of employees. Use the Upgrade button at the top of your dashboard.';
   var i=m.indexOf(': ');if(/^[A-Z_]+: /.test(m)&&i>0)m=m.slice(i+2);
   if(/Failed to fetch|NetworkError/i.test(m))return 'You appear to be offline. Try again when you are connected.';
   return m.charAt(0).toUpperCase()+m.slice(1)}
@@ -203,7 +202,7 @@ function joinForm(inline){
 }
 
 function setupView(){
-  return '<div class="team-setup-grid"><form class="acct-card" id="team-create"><h2>Create your team</h2><p>Set up a free team for up to 5 active employees.</p>'+
+  return '<div class="team-setup-grid"><form class="acct-card" id="team-create"><h2>Create your team</h2><p>Set up a free team for up to 10 active employees.</p>'+
     '<label class="field"><span>Team name</span><input name="name" maxlength="80" required placeholder="e.g. Riverside Cafe"></label>'+
     '<div class="team-form-row"><label class="field"><span>Weekly overtime after (hours)</span><input name="thr" type="number" min="1" max="168" step="0.5" value="40"></label>'+
     '<label class="field"><span>Overtime multiplier</span><input name="mult" type="number" min="1" max="5" step="0.1" value="1.5"></label></div>'+
@@ -228,9 +227,9 @@ function liveStrip(){
   }).join('')+'</div></section>';
 }
 
-// 'unlimited' is no longer sold, but a team still on it keeps its paid features.
-var PLANS={pro:{name:'Team Pro',price:'$4.99'},unlimited:{name:'Team Unlimited',price:'$15'},ai:{name:'Team Unlimited AI',price:'$9.99'}};
-function planOf(){var p=S.team&&S.team.plan;return PLANS[p]?p:'free'}
+// One paid plan. It is saved as 'ai'; the older paid values 'pro' and 'unlimited' get the same features.
+var PAID={name:'Pro Unlimited',price:'$4.99'};
+function planOf(){return S.team&&['pro','unlimited','ai'].indexOf(S.team.plan)>=0?'ai':'free'}
 function hasBilling(){return !!(S.team&&S.team.stripe_customer_id)}
 function billingBannerHtml(){
   var h='';
@@ -242,11 +241,10 @@ function billingBannerHtml(){
 function planBar(){
   var active=S.employees.filter(function(e){return e.active}).length,plan=planOf(),label,btns='';
   if(plan==='free'){
-    label='Free plan · '+active+' / 5 active employees';
+    label='Free plan · '+active+' / '+FREE_LIMIT+' active employees';
     btns='<button class="primary" type="button" data-act="pro">Upgrade</button>';
   }else{
-    label=PLANS[plan].name+' ('+PLANS[plan].price+'/mo) · '+active+(plan==='pro'?' / 25 active employees':' active employee'+(active===1?'':'s'));
-    if(plan!=='ai')btns='<button class="secondary" type="button" data-act="pro">Upgrade</button>';
+    label=PAID.name+' ('+PAID.price+'/mo) · '+active+' active employee'+(active===1?'':'s');
   }
   if(hasBilling())btns+='<button class="secondary" type="button" data-act="billing-portal">Manage billing</button>';
   if(S.team.subscription_status==='past_due')label+=' · Payment past due';
@@ -299,7 +297,7 @@ function shiftsPanel(){
     '<div class="team-summary-grid"><div><span>Regular hours</span><strong>'+hrs(p.sum.reg)+'</strong></div><div><span>Overtime hours</span><strong>'+hrs(p.sum.ot)+'</strong></div><div><span>Total paid hours</span><strong>'+hrs(p.sum.total)+'</strong></div><div><span>Estimated gross pay</span><strong>'+money(p.sum.gross)+'</strong></div></div>'+
     '<p class="form-note">Overtime is counted per employee per week (Monday–Sunday) above '+hrs(p.thr).replace(/\.00$/,'')+' hours at '+p.mult+'×. Gross pay is before taxes and deductions. Open shifts are not included in totals.</p>'+
     '<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Shifts</th><th>Regular</th><th>Overtime</th><th>Total hours</th><th>Rate</th><th>Gross pay</th></tr></thead><tbody>'+(sumRows||'<tr><td colspan="7">No employees.</td></tr>')+'<tr class="team-total"><td>Total</td><td></td><td>'+hrs(p.sum.reg)+'</td><td>'+hrs(p.sum.ot)+'</td><td>'+hrs(p.sum.total)+'</td><td></td><td>'+money(p.sum.gross)+'</td></tr></tbody></table></div>'+
-    '<h3 class="team-subhead">Shifts</h3>'+(S.imagesReady&&planOf()==='free'?'<p class="form-note">Want screenshots or photos attached to shifts? <button class="link-btn" type="button" data-act="pro">See Team Pro</button></p>':'')+'<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th>Break (min)</th><th>Hours</th><th>Source</th>'+(gpsOn()?'<th>Location</th>':'')+'<th>Note</th><th>Approved</th><th class="is-pinned"></th></tr></thead><tbody>'+(rows||'<tr><td colspan="11">No shifts in this date range.</td></tr>')+'</tbody></table></div></section>';
+    '<h3 class="team-subhead">Shifts</h3>'+(S.imagesReady&&planOf()==='free'?'<p class="form-note">Want screenshots or photos attached to shifts? <button class="link-btn" type="button" data-act="pro">See Pro Unlimited</button></p>':'')+'<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th>Break (min)</th><th>Hours</th><th>Source</th>'+(gpsOn()?'<th>Location</th>':'')+'<th>Note</th><th>Approved</th><th class="is-pinned"></th></tr></thead><tbody>'+(rows||'<tr><td colspan="11">No shifts in this date range.</td></tr>')+'</tbody></table></div></section>';
 }
 
 function pinReasonLabel(r){
@@ -329,31 +327,29 @@ function pinSecurityPanel(){
     '<div class="table-wrap"><table class="data-table team-table"><thead><tr><th>Time</th><th>Employee</th><th>Source</th><th>Details</th></tr></thead><tbody>'+(rows||'<tr><td colspan="4">No recent failed PIN attempts.</td></tr>')+'</tbody></table></div></section>';
 }
 
-function priceBtn(tier){
-  var plan=planOf(),p=PLANS[tier];
+function priceBtn(){
   var subbed=hasBilling()&&['active','trialing','past_due'].indexOf(S.team.subscription_status)>=0;
-  if(plan===tier)return '<button class="secondary" type="button" disabled>Current plan</button>';
-  if(subbed)return '<button class="secondary" type="button" data-act="billing-portal">Switch to '+p.name+' in billing</button>';
-  return '<button class="primary" type="button" data-tier="'+tier+'">Choose '+p.name+' ('+p.price+'/mo)</button>';
+  if(planOf()!=='free')return '<button class="secondary" type="button" disabled>Current plan</button>';
+  if(subbed)return '<button class="secondary" type="button" data-act="billing-portal">Manage billing</button>';
+  return '<button class="primary" type="button" data-tier="ai">Choose '+PAID.name+' ('+PAID.price+'/mo)</button>';
 }
-function priceCard(tier,items,featured){
-  return '<div class="team-price-card'+(featured?' is-featured':'')+(planOf()===tier?' is-current':'')+'"><h3>'+PLANS[tier].name+'</h3><p class="team-price"><strong>'+PLANS[tier].price+'</strong><span>/month</span></p><ul>'+items.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ul>'+priceBtn(tier)+'</div>';
+function priceCard(items){
+  return '<div class="team-price-card is-featured'+(planOf()!=='free'?' is-current':'')+'"><h3>'+PAID.name+'</h3><p class="team-price"><strong>'+PAID.price+'</strong><span>/month</span></p><ul>'+items.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ul>'+priceBtn()+'</div>';
 }
 function managerView(){
   return (demo?'<p class="team-demo-banner">Preview with sample data (local only)</p>':'')+planBar()+msgHtml()+alertsPanel()+liveStrip()+schedulePanel()+'<div data-ai-slot></div>'+roster()+pinSecurityPanel()+shiftsPanel()+payPanel()+
-    '<dialog class="tp-dialog" id="team-dialog"></dialog><dialog class="tp-dialog team-pricing-dialog" id="pro-dialog" aria-labelledby="pro-dialog-title"><div class="team-pricing-head"><h2 id="pro-dialog-title">Choose your team plan</h2><button class="secondary small" type="button" data-act="close-pro" aria-label="Close pricing">Close</button></div>'+
+    '<dialog class="tp-dialog" id="team-dialog"></dialog><dialog class="tp-dialog team-pricing-dialog" id="pro-dialog" aria-labelledby="pro-dialog-title"><div class="team-pricing-head"><h2 id="pro-dialog-title">Upgrade to Pro Unlimited</h2><button class="secondary small" type="button" data-act="close-pro" aria-label="Close pricing">Close</button></div>'+
     '<p class="form-note">Flat monthly price per team. Billed securely through Stripe. Cancel anytime.</p>'+
     '<div class="team-pricing-grid">'+
-    priceCard('pro',['Up to 25 active employees','PIN kiosk + phone clock-in','Schedules and shift swaps','GPS at clock-in','Pay runs and pay stubs','Screenshots and photos on shifts','AI weekly summary','Shift approvals','Payroll CSV export','Cancel anytime'])+
-    priceCard('ai',['Unlimited active employees','Everything in Pro','Ask the AI assistant anything: payroll, your team or any other topic','300 questions a month','Cancel anytime'],true)+
+    priceCard(['Ask the AI anything: payroll, your team or any other topic','300 AI questions a month','AI weekly summary','Any number of employees','GPS at clock-in','Pay runs and pay stubs','Screenshots and photos on shifts','Everything in Free','Cancel anytime'])+
     '</div><p class="acct-msg team-billing-msg" id="pro-dialog-msg" role="status" aria-live="polite"></p>'+
-    (hasBilling()&&planOf()!=='free'?'<p class="form-note">Already subscribed? Use <button class="link-btn" type="button" data-act="billing-portal">Manage billing</button> to switch plans, update your card or cancel.</p>':'')+
+    (hasBilling()&&planOf()!=='free'?'<p class="form-note">Already subscribed? Use <button class="link-btn" type="button" data-act="billing-portal">Manage billing</button> to update your card or cancel.</p>':'')+
     '</dialog>';
 }
 
 function employeeView(){
   var m=S.memberships[0];
-  if(!m)return '<div class="team-setup-grid">'+joinForm(false)+'<div class="acct-card"><h2>Managing a team?</h2><p>Create a free team for up to 5 active employees.</p><div class="actions"><button class="secondary" type="button" data-act="show-setup">Create a team</button><button class="secondary" type="button" data-act="signout">Sign out</button></div></div></div>'+msgHtml();
+  if(!m)return '<div class="team-setup-grid">'+joinForm(false)+'<div class="acct-card"><h2>Managing a team?</h2><p>Create a free team for up to 10 active employees.</p><div class="actions"><button class="secondary" type="button" data-act="show-setup">Create a team</button><button class="secondary" type="button" data-act="signout">Sign out</button></div></div></div>'+msgHtml();
   var open=S.empOpen,st=!open?'out':open.break_started_at?'break':'in';
   var btns=st==='out'?'<button class="primary team-big-btn" data-punch="clock_in">Clock In</button>':
     st==='in'?'<button class="secondary team-big-btn" data-punch="start_break">Start Break</button><button class="primary team-big-btn" data-punch="clock_out">Clock Out</button>':
@@ -508,7 +504,7 @@ function alertsPanel(){
     (l.length>max?'<p class="form-note">And '+(l.length-max)+' more. They appear here as you clear these.</p>':'')+'</section>';
 }
 
-/* ---------- AI assistant: weekly summary (Pro and up) and questions (Team Unlimited AI) ---------- */
+/* ---------- AI assistant: weekly summary and questions (Pro Unlimited) ---------- */
 var ai=null,ASK_LIMIT=300;
 function plain(t){return String(t==null?'':t).replace(/\s+/g,' ').trim()}
 function weekLabel(mon){var o={month:'short',day:'numeric'};return mon.toLocaleDateString('en-US',o)+' to '+addDays(mon,6).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}
@@ -598,15 +594,14 @@ function buildAi(){
   el.className='team-panel team-ai';
   ai={key:S.team.id+plan+ymd(mon),el:el,chat:[],busy:false,saved:{},week:addDays(mon,-7),left:null};
   if(plan==='free'){
-    el.innerHTML='<div class="team-panel-head"><h2>AI assistant</h2><button class="secondary" type="button" data-act="pro">See plans</button></div><p class="team-empty">Get a written summary of every week with Team Pro. With Team Unlimited AI, ask about payroll, your team or anything else.</p>';
+    el.innerHTML='<div class="team-panel-head"><h2>AI assistant</h2><button class="secondary" type="button" data-act="pro">See Pro Unlimited</button></div><p class="team-empty">Ask who is close to overtime, what payroll will come to or anything else with Pro Unlimited, $4.99 a month for the whole team. It also writes a summary of each week.</p>';
     return;
   }
   el.innerHTML='<div class="team-panel-head"><h2>AI assistant</h2><span class="form-note" data-left></span></div>'+
     '<div class="team-ai-sum"><div class="team-ai-sumhead"><h3>Weekly summary</h3><div class="team-range-btns"><button type="button" class="small" data-week="last">Last week</button><button type="button" class="small" data-week="this">This week so far</button></div></div><div class="team-ai-text" data-sum aria-live="polite"></div><div class="actions"><button class="secondary" type="button" data-write></button></div><p class="acct-msg" data-sum-msg role="status"></p></div>'+
-    (plan==='ai'?'<div class="team-ai-ask"><div class="team-ai-sumhead"><h3>Ask anything</h3><button class="link-btn" type="button" data-newchat hidden>New chat</button></div><div class="team-ai-log" role="log" aria-live="polite" hidden></div><div class="team-ai-ideas">'+IDEAS.map(function(q){return '<button class="secondary small" type="button" data-idea>'+esc(q)+'</button>'}).join('')+'</div>'+
-      '<form class="team-ai-form"><label class="field"><span>Your question</span><textarea name="q" rows="2" maxlength="2000" placeholder="Ask about payroll, your team or anything else"></textarea></label><button class="primary" type="submit">Ask</button></form><p class="acct-msg" data-ask-msg role="status"></p></div>':
-      '<p class="form-note">Want to ask questions too? Team Unlimited AI answers questions about payroll, your team or anything else. <button class="link-btn" type="button" data-act="pro">See the plan</button></p>')+
-    '<p class="form-note">Answers are written by Claude, an AI from Anthropic. When you use it, your team\'s names, hours, schedule and pay are sent to Anthropic'+(plan==='ai'?' with your question. Leave out passwords and Social Security numbers':'')+'. AI can make mistakes, so check anything important. This is not legal or tax advice.</p>';
+    '<div class="team-ai-ask"><div class="team-ai-sumhead"><h3>Ask anything</h3><button class="link-btn" type="button" data-newchat hidden>New chat</button></div><div class="team-ai-log" role="log" aria-live="polite" hidden></div><div class="team-ai-ideas">'+IDEAS.map(function(q){return '<button class="secondary small" type="button" data-idea>'+esc(q)+'</button>'}).join('')+'</div>'+
+      '<form class="team-ai-form"><label class="field"><span>Your question</span><textarea name="q" rows="2" maxlength="2000" placeholder="Ask about payroll, your team or anything else"></textarea></label><button class="primary" type="submit">Ask</button></form><p class="acct-msg" data-ask-msg role="status"></p></div>'+
+    '<p class="form-note">Answers are written by Claude, an AI from Anthropic. When you use it, your team\'s names, hours, schedule and pay are sent to Anthropic with your question. Leave out passwords and Social Security numbers. AI can make mistakes, so check anything important. This is not legal or tax advice.</p>';
   $$('[data-week]',el).forEach(function(b){b.onclick=function(){ai.week=b.getAttribute('data-week')==='this'?mon:addDays(mon,-7);drawSummary()}});
   $('[data-write]',el).onclick=writeSummary;
   var f=$('.team-ai-form',el);
@@ -901,7 +896,7 @@ function locCell(s){
 }
 function gpsSettings(){
   var t=S.team;
-  if(!paidPlan())return '<details class="team-settings"><summary>GPS at clock-in</summary><p class="form-note">See where employees are when they clock in or out on their phones. It comes with Team Pro. <button class="link-btn" type="button" data-act="pro">See Team Pro</button></p></details>';
+  if(!paidPlan())return '<details class="team-settings"><summary>GPS at clock-in</summary><p class="form-note">See where employees are when they clock in or out on their phones. It comes with Pro Unlimited. <button class="link-btn" type="button" data-act="pro">See Pro Unlimited</button></p></details>';
   return '<details class="team-settings"'+(S.gpsOpen?' open':'')+' data-gps><summary>GPS at clock-in'+(t.gps_enabled?' (on)':' (off)')+'</summary><form id="gps-form"><label class="gps-check"><input type="checkbox" name="on"'+(t.gps_enabled?' checked':'')+'> Ask for location when employees clock in or out on their own phone</label>'+
     '<div class="team-form-row"><label class="field"><span>Work location (latitude, longitude)</span><input name="loc" autocomplete="off" placeholder="33.4484, -112.0740" value="'+(t.work_lat!=null&&t.work_lng!=null?esc(t.work_lat+', '+t.work_lng):'')+'"></label>'+
     '<label class="field"><span>Counts as "At work" within</span><select name="rad">'+[[75,'250 feet'],[150,'500 feet'],[300,'1,000 feet'],[800,'Half a mile']].map(function(o){return '<option value="'+o[0]+'"'+(o[0]===t.work_radius_m?' selected':'')+'>'+o[1]+'</option>'}).join('')+'</select></label></div>'+
@@ -925,7 +920,7 @@ function payRuns(){
 }
 function payPanel(){
   var head='<section class="team-panel" id="pay-runs"><div class="team-panel-head"><h2>Pay runs</h2></div>';
-  if(!paidPlan()&&!(S.payItems||[]).length)return head+'<p class="team-empty">Save each payday, print pay stubs and let employees see their own. It comes with Team Pro. <button class="link-btn" type="button" data-act="pro">See Team Pro</button></p></section>';
+  if(!paidPlan()&&!(S.payItems||[]).length)return head+'<p class="team-empty">Save each payday, print pay stubs and let employees see their own. It comes with Pro Unlimited. <button class="link-btn" type="button" data-act="pro">See Pro Unlimited</button></p></section>';
   if(!S.payItems)return head+'<p class="team-empty">Pay runs could not load. Reload the page to try again.</p></section>';
   var runs=payRuns();
   return head+(runs.length?runs.map(function(r){var left=r.items.filter(function(i){return !i.paid_method}).length;
