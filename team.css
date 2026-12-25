@@ -188,6 +188,8 @@
 /* Keep each shift's buttons in view while the rest of the row scrolls sideways */
 @media(max-width:1080px){
 .team-table .is-pinned{position:sticky;right:0;z-index:1;background:var(--panel);box-shadow:-10px 0 10px -8px #000;padding-right:0}
+/* Tabbing to a field scrolls it clear of the pinned buttons (about 160px wide, 100px when stacked) */
+.team-app .table-wrap:has(.is-pinned){scroll-padding-right:180px}
 }
 @media(max-width:760px){
 .team-table td.is-pinned button{display:block;width:100%}

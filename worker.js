@@ -555,8 +555,9 @@ async function aiSummary(req, env) {
 }
 
 // ---------------------------------------------------------------------------
-// Shift screenshots (v1.5.0): runs on a cron trigger. Expires images after 90 days, then erases every
-// removed file through the Storage API. Access to a removed image ends at once; this only frees the file.
+// Shift screenshots (v1.5.0): runs on an hourly cron trigger (17 * * * *). Expires images after 90 days, frees
+// places whose upload never arrived, then erases every removed file through the Storage API. Access to a
+// removed image ends at once; this only frees the file.
 // ---------------------------------------------------------------------------
 // Deletes clock-in and clock-out locations once they are 90 days old.
 async function cleanLocations(env) {
@@ -572,15 +573,16 @@ async function cleanShiftImages(env) {
     if (!r.ok) throw new Error('shift_images ' + method + ' ' + path.split('?')[0] + ' ' + r.status);
     return r;
   };
-  await call('DELETE', '/rest/v1/team_shift_attachments?expires_at=lt.' + encodeURIComponent(new Date().toISOString()));
+  await call('POST', '/rest/v1/rpc/clean_shift_image_rows', {});
   let erased = 0;
-  // 15 batches of 50 stays under the 50-subrequest limit of the Workers Free plan.
+  // 15 batches of 3 requests stays under the 50-subrequest limit of the Workers Free plan, and clears up to
+  // 7,500 files an hour. Supabase Storage takes up to 1,000 files in one request.
   for (let i = 0; i < 15; i++) {
-    const rows = await (await call('GET', '/rest/v1/team_shift_image_deletions?select=path&order=queued_at&limit=50')).json();
+    const rows = await (await call('GET', '/rest/v1/team_shift_image_deletions?select=path&order=queued_at,path&limit=500')).json();
     if (!rows.length) break;
     const paths = rows.map(r => r.path);
     await call('DELETE', '/storage/v1/object/shift-proof', { prefixes: paths });
-    await call('DELETE', '/rest/v1/team_shift_image_deletions?path=in.(' + encodeURIComponent(paths.map(p => '"' + p + '"').join(',')) + ')');
+    await call('POST', '/rest/v1/rpc/finish_shift_image_deletions', { p_paths: paths });
     erased += paths.length;
   }
   return { erased };

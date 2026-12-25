@@ -116,7 +116,7 @@ async function loadManager(){
     C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).gte('clock_in',b.start).lt('clock_in',b.end).order('clock_in',{ascending:false}),
     C.from('team_shifts').select(SHIFT_COLS).eq('team_id',S.team.id).is('clock_out',null),
     C.rpc('get_team_pin_security',{p_team_id:S.team.id}),
-    C.from('team_shift_attachments').select(IMG_COLS+',team_shifts!inner(clock_in)').eq('team_id',S.team.id).gte('team_shifts.clock_in',b.start).lt('team_shifts.clock_in',b.end).order('created_at')
+    allImages(function(){return C.from('team_shift_attachments').select(IMG_COLS+',team_shifts!inner(clock_in)').eq('team_id',S.team.id).gte('team_shifts.clock_in',b.start).lt('team_shifts.clock_in',b.end)})
   ]);
   for(var i=0;i<3;i++){if(rs[i].error)throw rs[i].error}
   S.employees=rs[0].data||[];S.shifts=rs[1].data||[];S.open=rs[2].data||[];
@@ -138,6 +138,8 @@ async function loadHistory(){
 }
 // Images are an extra: if they cannot load, the rest of the dashboard still works.
 function setImages(r){S.imagesReady=!!(r&&!r.error);S.images=S.imagesReady&&r.data||[]}
+// Expired images are hidden here, because the cleanup that deletes them runs once an hour.
+function allImages(make){var now=new Date().toISOString();return allRows(function(){return make().gt('expires_at',now).order('created_at').order('id')}).then(function(d){return {data:d}},function(e){return {error:e}})}
 function imagesOf(shiftId){return S.images.filter(function(i){return i.shift_id===shiftId})}
 async function loadMemberships(){
   var r=await C.rpc('my_team_memberships');if(r.error)throw r.error;
@@ -154,7 +156,7 @@ async function loadMemberships(){
   S.my=rs[2].error?null:rs[2].data;S.myPay=rs[3].error?[]:rs[3].data||[];
   S.empOpen=rs[0].data&&rs[0].data[0]||null;S.empShifts=rs[1].data||[];
   var ids=S.empShifts.map(function(s){return s.id});
-  setImages(ids.length?await C.from('team_shift_attachments').select(IMG_COLS).in('shift_id',ids).order('created_at'):{data:[]});
+  setImages(ids.length?await allImages(function(){return C.from('team_shift_attachments').select(IMG_COLS).in('shift_id',ids)}):{data:[]});
 }
 async function reload(keepMsg){
   if(demo)return render();
@@ -654,11 +656,19 @@ async function toJpeg(file){
   }finally{URL.revokeObjectURL(url)}
 }
 function imagesDialog(s){
-  var asEmp=S.view==='employee'||demo==='employee',m=S.memberships[0],me=user?user.id:'demo-emp',changed=false,busy=false,note='',bad=false;
+  var asEmp=S.view==='employee'||demo==='employee',m=S.memberships[0],me=user?user.id:'demo-emp',changed=false,busy=false,closed=false,note='',bad=false;
   var canAdd=asEmp?!!(m&&m.images_enabled&&m.active&&!s.approved):planOf()!=='free';
   var d=dialog('');
-  d.onclose=function(){d.onclose=null;d.onpaste=null;d.innerHTML='';if(changed)reload(true)};
-  function say(t,b){note=t||'';bad=!!b;var el=$('.acct-msg',d);if(el){el.textContent=note;el.classList.toggle('error',bad)}}
+  d.onclose=function(){closed=true;d.onclose=null;d.onpaste=null;d.innerHTML='';refresh()};
+  function refresh(){if(changed){changed=false;reload(true)}}
+  // An upload can finish after this window was closed. The same <dialog> may then show another form, so leave
+  // that alone and update the page once it is closed.
+  function finish(){
+    busy=false;if(!closed)return draw();
+    if(bad)flash(note,true);
+    var o=document.querySelector('dialog[open]');if(o)o.addEventListener('close',refresh,{once:true});else refresh();
+  }
+  function say(t,b){note=t||'';bad=!!b;if(closed)return;var el=$('.acct-msg',d);if(el){el.textContent=note;el.classList.toggle('error',bad)}}
   async function draw(){
     var list=imagesOf(s.id),full=list.length>=IMG_MAX;
     d.innerHTML='<h2>Shift images</h2><p class="form-note">'+esc((asEmp?'':empName(s.employee_id)+' · ')+fmtDate(s.clock_in)+', '+fmtTime(s.clock_in)+(s.clock_out?' to '+fmtTime(s.clock_out):''))+'</p>'+
@@ -690,20 +700,21 @@ function imagesDialog(s){
         var blob=await toJpeg(f);
         if(demo){S.images.push({id:'img'+Date.now(),shift_id:s.id,uploaded_by:me,path:'demo'+Date.now(),url:URL.createObjectURL(blob),created_at:new Date().toISOString()});done++;continue}
         var r=await C.rpc('add_shift_image',{p_shift_id:s.id});if(r.error)throw r.error;
-        var u=await C.storage.from(IMG_BUCKET).upload(r.data.path,blob,{contentType:'image/jpeg',upsert:false});
-        if(u.error){await C.rpc('remove_shift_image',{p_image_id:r.data.id});throw u.error}
+        var u;try{u=await C.storage.from(IMG_BUCKET).upload(r.data.path,blob,{contentType:'image/jpeg',upsert:false})}catch(e){u={error:e}}
+        // Give the reserved place back. If that fails too, show why the upload failed; the hourly cleanup frees the place.
+        if(u.error){try{await C.rpc('remove_shift_image',{p_image_id:r.data.id})}catch(e){}throw u.error}
         S.images.push({id:r.data.id,shift_id:s.id,uploaded_by:me,path:r.data.path,created_at:new Date().toISOString()});changed=true;done++;
       }
       note=done===1?'Image added.':done+' images added.';bad=false;
     }catch(err){note=errText(err);bad=true}
-    busy=false;if(d.open)draw();
+    finish();
   }
   async function remove(id){
     if(busy||!confirm('Remove this image? This cannot be undone.'))return;busy=true;
     try{if(!demo){var r=await C.rpc('remove_shift_image',{p_image_id:id});if(r.error)throw r.error;changed=true}
       S.images=S.images.filter(function(i){return i.id!==id});note='Image removed.';bad=false;
     }catch(err){note=errText(err);bad=true}
-    busy=false;if(d.open)draw();
+    finish();
   }
   if(canAdd)d.onpaste=function(e){var f=Array.prototype.slice.call(e.clipboardData&&e.clipboardData.files||[]).filter(function(x){return /^image\//.test(x.type)});if(f.length){e.preventDefault();add(f)}};
   draw();
