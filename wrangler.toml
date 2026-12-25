@@ -20,6 +20,13 @@ for (const file of fs.readdirSync('.')) {
   if (['account','fonts','guides','team','thanks','tools','vendor'].includes(file) || /\.(html|js|css|png|ico|webmanifest|xml|txt)$/.test(file))
     fs.cpSync(file, path.join('dist', file), {recursive:true, filter: src => src !== path.join('tools', 'games')});
 }
+// Adds the version in sw.js to every style and script address, so browsers never use an old saved copy with a new page.
+const version = /timepuncher-v([\d.]+)/.exec(fs.readFileSync('sw.js','utf8'))[1];
+for (const file of fs.readdirSync('dist', {recursive:true})) {
+  if (!file.endsWith('.html')) continue;
+  const page = path.join('dist', file);
+  fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace(/((?:href|src)="(?!https?:|\/\/)[^"?]+\.(?:css|js))"/g, '$1?v=' + version + '"'));
+}
 const urls = [...fs.readFileSync('dist/sitemap.xml','utf8').matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
 if (!urls.length) throw Error('Empty sitemap');
 for (const url of urls) {
